@@ -174,7 +174,7 @@ namespace Ink_Canvas
                     {
                         if (canvas.Strokes.Contains(currentStroke.Key))
                         {
-                            currentStroke.Key.StylusPoints = currentStroke.Value.Item2;
+                            UInkStrokeConverter.RestorePoints(currentStroke.Key, currentStroke.Value.Item2);
                         }
                     }
                 }
@@ -184,7 +184,7 @@ namespace Ink_Canvas
                     {
                         if (canvas.Strokes.Contains(currentStroke.Key))
                         {
-                            currentStroke.Key.StylusPoints = currentStroke.Value.Item1;
+                            UInkStrokeConverter.RestorePoints(currentStroke.Key, currentStroke.Value.Item1);
                         }
                     }
                 }
@@ -486,7 +486,7 @@ namespace Ink_Canvas
                 stroke.StylusPointsChanged += Stroke_StylusPointsChanged;
                 stroke.StylusPointsReplaced += Stroke_StylusPointsReplaced;
                 stroke.DrawingAttributesChanged += Stroke_DrawingAttributesChanged;
-                StrokeInitialHistory[stroke] = stroke.StylusPoints.Clone();
+                StrokeInitialHistory[stroke] = UInkStrokeConverter.CapturePoints(stroke);
             }
 
             if (_currentCommitType == CommitReason.CodeInput || _currentCommitType == CommitReason.ShapeDrawing) return;
@@ -605,7 +605,8 @@ namespace Ink_Canvas
         /// </remarks>
         private void Stroke_StylusPointsReplaced(object sender, StylusPointsReplacedEventArgs e)
         {
-            StrokeInitialHistory[sender as Stroke] = e.NewStylusPoints.Clone();
+            var stroke = (Stroke)sender;
+            StrokeInitialHistory[stroke] = UInkStrokeConverter.CapturePoints(stroke);
         }
 
         /// <summary>
@@ -622,7 +623,8 @@ namespace Ink_Canvas
         /// </remarks>
         private void Stroke_StylusPointsChanged(object sender, EventArgs e)
         {
-            if (IsCurrentPageFrozen && _currentCommitType != CommitReason.CodeInput)
+            if (_currentCommitType == CommitReason.CodeInput) return;
+            if (IsCurrentPageFrozen)
             {
                 TryBlockFrozenPageMutation(Properties.MainWindowStrings.Main_Freeze_Action_Modify);
                 return;
@@ -637,10 +639,9 @@ namespace Ink_Canvas
                     new Dictionary<Stroke, Tuple<StylusPointCollection, StylusPointCollection>>();
             }
 
-            StrokeManipulationHistory[sender as Stroke] =
-                new Tuple<StylusPointCollection, StylusPointCollection>(StrokeInitialHistory[sender as Stroke],
-                    (sender as Stroke).StylusPoints.Clone());
-            if ((StrokeManipulationHistory.Count == count || sender == null) && dec.Count == 0)
+            var stroke = (Stroke)sender;
+            StrokeManipulationHistory[stroke] = Tuple.Create(StrokeInitialHistory[stroke], UInkStrokeConverter.CapturePoints(stroke));
+            if (StrokeManipulationHistory.Count == count && dec.Count == 0)
             {
                 timeMachine.CommitStrokeManipulationHistory(StrokeManipulationHistory);
                 foreach (var item in StrokeManipulationHistory)

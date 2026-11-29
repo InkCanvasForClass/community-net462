@@ -175,6 +175,12 @@
           "Microsoft.Win32.Registry": "5.0.0"
         }
       },
+      "SharpVectors.Wpf": {
+        "type": "Direct",
+        "requested": "[1.8.6, )",
+        "resolved": "1.8.6",
+        "contentHash": "FjD8w5D+nBHBLlVOxr4tZpmqN6XOHhMllKKI9PZDeqjet4wS4PUDdpV/7p71SPQoeowvMivYFoKXsszFUmPpfg=="
+      },
       "System.ComponentModel.Composition": {
         "type": "Direct",
         "requested": "[4.5.0, )",
@@ -412,6 +418,9 @@
         "type": "Project"
       },
       "inkcanvas.pptagent.contracts": {
+        "type": "Project"
+      },
+      "inkcanvas.uink": {
         "type": "Project"
       }
     },
