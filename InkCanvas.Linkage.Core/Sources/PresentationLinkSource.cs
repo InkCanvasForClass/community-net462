@@ -83,6 +83,7 @@ namespace InkCanvasLinkage.Core.Sources
                 try
                 {
                     bool isConnected = connected ?? _backend.IsConnected;
+                    var application = agent == null && isConnected ? _backend.PPTApplication : null;
                     var metadata = closed || !isConnected ? null : agentState != null
                         ? (string.IsNullOrEmpty(agentState.PresentationName) ? null : new PresentationMetadata(agentState.PresentationName,
                             agentState.PresentationFullName, agentState.TotalSlides, agentState.HasHiddenSlides, agentState.HasAutoPlayTimings))
@@ -103,8 +104,12 @@ namespace InkCanvasLinkage.Core.Sources
                             catch (Exception ex) { _log.WriteLogToFile($"读取联动状态失败: {ex}", LogHelper.LogType.Warning); }
                         }
                     }
-                    _session.Update(isConnected, running ?? (agentState?.IsRunning ?? _backend.IsInSlideShow),
-                        page ?? (agentState?.SlideIndex ?? _backend.GetCurrentSlideNumber()), metadata);
+                    bool isRunning = running ?? (agentState?.IsRunning ?? _backend.IsInSlideShow);
+                    int slide = page ?? (agentState?.SlideIndex ?? _backend.GetCurrentSlideNumber());
+                    // A COM read can reenter the source and publish a disconnect before returning.
+                    if (_disposed || !_monitoring || generation != _generation) return;
+                    if (agent == null && isConnected && (!_backend.IsConnected || !ReferenceEquals(application, _backend.PPTApplication))) return;
+                    _session.Update(isConnected, isRunning, slide, metadata);
                 }
                 catch (Exception ex) { _log.WriteLogToFile($"读取联动状态失败: {ex}", LogHelper.LogType.Warning); }
             };
@@ -169,7 +174,11 @@ namespace InkCanvasLinkage.Core.Sources
         public IReadOnlyList<PresentationThumbnail> ExportSlideThumbnails(int width, int height)
         {
             if (width <= 0 || height <= 0 || width > 4096 || height > 4096) throw new ArgumentOutOfRangeException(nameof(width));
+#if NET45
+            if (_disposed) return new PresentationThumbnail[0];
+#else
             if (_disposed) return Array.Empty<PresentationThumbnail>();
+#endif
             return _dispatcher.Invoke(() => (IReadOnlyList<PresentationThumbnail>)_backend.ExportSlideThumbnails(width, height)
                 .Where(item => item.SlideNumber > 0 && item.PngBytes != null)
                 .Select(item => new PresentationThumbnail(item.SlideNumber, item.PngBytes)).ToList().AsReadOnly());

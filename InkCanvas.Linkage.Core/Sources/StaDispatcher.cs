@@ -37,7 +37,11 @@ namespace InkCanvasLinkage.Core.Sources
         public T Invoke<T>(Func<T> action)
         {
             if (CheckAccess) return action();
+#if NET45
+            var completion = new TaskCompletionSource<T>();
+#else
             var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+#endif
             lock (_gate)
             {
                 if (_stopping) throw new ObjectDisposedException(nameof(StaDispatcher));

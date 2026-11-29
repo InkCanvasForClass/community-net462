@@ -3,7 +3,7 @@
 ## 分支与依据
 
 - PR 统一提交到 `17194-ep`。
-- 当前主应用与 WPF 子项目目标为 `net462`，主应用使用 C# 10；`InkCanvas.PPTAgent.Contracts` 同时目标为 `net462;netstandard2.0`。不要把新版本 .NET 的 API 当作可用 API。
+- 当前主应用与 WPF 子项目目标为 `net462`，主应用使用 C# 10；`InkCanvas.Linkage.Core` 的目标框架见[构建说明](InkCanvas.Linkage.Core/README.md#独立构建)，`InkCanvas.PPTAgent.Contracts` 目标为 `net45;netstandard2.0;net5.0`。修改共享代码时注意 `net45` 的 API 可用性。
 - 先读 [CONTRIBUTING.md](CONTRIBUTING.md)。UI、设置、工具栏改动分别参考 [控件规则](rules/xaml_controls.md)、[设置规则](rules/settings_pages.md)、[工具栏规则](rules/toolbar.md)。其中框架、个人绝对路径、页面列表及双字典注册说明有旧信息，以 `.csproj`、CI 和当前代码为准。
 
 ## 构建与验证

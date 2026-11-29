@@ -1,10 +1,23 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net462;netstandard2.0</TargetFrameworks>
+    <TargetFrameworks>net45;netstandard2.0;net5.0</TargetFrameworks>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>InkCanvasPPTAgent.Contracts</RootNamespace>
     <AssemblyName>InkCanvas.PPTAgent.Contracts</AssemblyName>
+    <Version>0.1.0</Version>
+    <Authors>InkCanvasForClass-net462 Devs</Authors>
+    <PackageDescription>Shared protocol types for the InkCanvas PowerPoint Agent and Linkage Core.</PackageDescription>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <LangVersion>10</LangVersion>
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>../build/InkCanvas.snk</AssemblyOriginatorKeyFile>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Remove="Nerdbank.GitVersioning" />
+    <None Include="../LICENSE" Pack="true" PackagePath="" />
+    <None Include="README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
 </Project>

@@ -1,16 +1,29 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net462</TargetFramework>
+    <TargetFrameworks>net45;net462;net472;net48;net5.0-windows;net6.0-windows;net8.0-windows;net10.0-windows</TargetFrameworks>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>10</LangVersion>
     <RootNamespace>InkCanvasLinkage.Core</RootNamespace>
+    <Version>0.1.0</Version>
+    <Authors>InkCanvasForClass-net462 Devs</Authors>
+    <PackageDescription>Wrapper for PowerPoint and WPS.</PackageDescription>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageReadmeFile>README.NuGet.md</PackageReadmeFile>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>../build/InkCanvas.snk</AssemblyOriginatorKeyFile>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Sample/**</DefaultItemExcludes>
+    <NoWarn>NU1701</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Remove="Nerdbank.GitVersioning" />
+    <None Include="../LICENSE" Pack="true" PackagePath="" />
+    <None Include="README.NuGet.md" Pack="true" PackagePath="" />
     <PackageReference Include="Microsoft.Office.Interop.PowerPoint" Version="15.0.4420.1018" />
     <PackageReference Include="MicrosoftOfficeCore" Version="15.0.0" />
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <Reference Include="Microsoft.CSharp" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'" />
+    <Reference Include="Microsoft.CSharp" Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'" />
     <ProjectReference Include="..\InkCanvas.PPTAgent.Contracts\InkCanvas.PPTAgent.Contracts.csproj" />
   </ItemGroup>
 </Project>

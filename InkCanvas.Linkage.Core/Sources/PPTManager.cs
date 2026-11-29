@@ -68,6 +68,7 @@ namespace InkCanvasLinkage.Core.Sources
         private bool _lastSlideShowState;
         private DateTime _lastPPTComDebugProbeTime = DateTime.MinValue;
         private volatile bool _cachedIsConnected;
+        private bool _connectedToWps;
         private volatile bool _cachedIsInSlideShow;
         private readonly object _lockObject = new object();
         private bool _disposed;
@@ -230,30 +231,27 @@ namespace InkCanvasLinkage.Core.Sources
                 {
                     if (_isModuleUnloading) return;
 
-                    // 尝试连接到PowerPoint
-                    var pptApp = TryConnectToPowerPoint();
-                    if (pptApp == null && IsSupportWPS)
+                    if (IsConnected)
                     {
-                        // 如果PowerPoint连接失败且支持WPS，尝试连接WPS
-                        pptApp = TryConnectToWPS();
+                        if ((_connectedToWps && !IsSupportWPS) || HasLostAttachedApplication())
+                            DisconnectFromPPT();
+                        else if (IsConnected && CurrentPresentation == null)
+                        {
+                            // The initial document read can fail while PowerPoint is opening.
+                            UpdateCurrentPresentationInfo();
+                            if (CurrentPresentation != null) PresentationOpen?.Invoke(CurrentPresentation);
+                        }
+                        return;
                     }
+
+                    var pptApp = TryConnectToPowerPoint();
+                    bool isWps = pptApp == null && IsSupportWPS;
+                    if (isWps) pptApp = TryConnectToWPS();
 
                     if (pptApp != null && !IsConnected)
                     {
                         RunPPTComDebugProbeIfEnabled("BeforeConnect", 0, pptApp);
-
-                        // 有可用的PPT/WPS应用程序且当前未连接，建立连接
-                        ConnectToPPT(pptApp);
-                    }
-                    else if (pptApp == null && IsConnected)
-                    {
-                        // 没有可用的PPT/WPS应用程序但当前显示已连接，断开连接
-                        DisconnectFromPPT();
-                    }
-                    else if (pptApp == null && PPTApplication != null)
-                    {
-                        // PPT/WPS应用程序不可用但PPTApplication对象仍存在，清理无效连接
-                        DisconnectFromPPT();
+                        ConnectToPPT(pptApp, isWps);
                     }
                 }
                 catch (Exception ex)
@@ -263,6 +261,35 @@ namespace InkCanvasLinkage.Core.Sources
                     {
                         DisconnectFromPPT();
                     }
+                }
+            }
+        }
+
+        private bool HasLostAttachedApplication()
+        {
+            try
+            {
+                // ROT lookup is for discovery; it does not validate an existing COM reference.
+                _ = PPTApplication.Name;
+                return false;
+            }
+            catch (InvalidComObjectException)
+            {
+                return true;
+            }
+            catch (COMException ex)
+            {
+                switch ((uint)ex.HResult)
+                {
+                    case 0x80010108: // RPC_E_DISCONNECTED
+                    case 0x800401FD: // CO_E_OBJNOTCONNECTED
+                    case 0x800706BA: // RPC_S_SERVER_UNAVAILABLE
+                    case 0x80010006: // RPC_E_CONNECTION_TERMINATED
+                    case 0x80010007: // RPC_E_SERVER_DIED
+                    case 0x80010012: // RPC_E_SERVER_DIED_DNE
+                        return true;
+                    default:
+                        return false;
                 }
             }
         }
@@ -293,17 +320,7 @@ namespace InkCanvasLinkage.Core.Sources
                 _cachedIsInSlideShow = true;
                 return true;
             }
-            catch (COMException comEx)
-            {
-                var hr = (uint)comEx.HResult;
-                _cachedIsInSlideShow = false;
-                if (!IsPPTBusyHResult(hr) && (hr == 0x8001010E || hr == 0x80004005 || hr == 0x800706B5))
-                {
-                    _cachedIsConnected = false;
-                    DisconnectFromPPT();
-                }
-                return false;
-            }
+            catch (COMException) { return _cachedIsInSlideShow; }
             catch (Exception ex)
             {
                 LogHelper.WriteLogToFile($"检查PPT放映状态时发生意外错误: {ex}", LogHelper.LogType.Warning);
@@ -397,11 +414,12 @@ namespace InkCanvasLinkage.Core.Sources
             }
         }
 
-        internal void ConnectToPPT(Microsoft.Office.Interop.PowerPoint.Application pptApp)
+        internal void ConnectToPPT(Microsoft.Office.Interop.PowerPoint.Application pptApp, bool isWps = false)
         {
             try
             {
                 PPTApplication = pptApp;
+                _connectedToWps = isWps;
                 _cachedIsConnected = true;
 
                 // All COM access and event subscriptions use the source's STA.
@@ -423,31 +441,21 @@ namespace InkCanvasLinkage.Core.Sources
                     }
                 });
 
-                // 获取当前演示文稿信息
+                // The connection snapshot also publishes the initial document and slideshow state.
+                RefreshIsInSlideShowFromCom();
                 UpdateCurrentPresentationInfo();
 
                 RunPPTComDebugProbeIfEnabled("AfterConnect", 0, PPTApplication);
 
-                // 触发连接成功事件
+                if (!IsConnected || !ReferenceEquals(PPTApplication, pptApp)) return;
                 PPTConnectionChanged?.Invoke(true);
-
-                LogHelper.WriteLogToFile("成功连接到PPT应用程序", LogHelper.LogType.Event);
-
-                RefreshIsInSlideShowFromCom();
-                if (_cachedIsInSlideShow)
-                {
-                    OnSlideShowBegin(PPTApplication.SlideShowWindows[1]);
-                }
-                else if (CurrentPresentation != null)
-                {
-                    OnPresentationOpen(CurrentPresentation);
-                }
+                if (IsConnected && ReferenceEquals(PPTApplication, pptApp))
+                    LogHelper.WriteLogToFile("成功连接到PPT应用程序", LogHelper.LogType.Event);
             }
             catch (Exception ex)
             {
                 LogHelper.WriteLogToFile($"连接PPT应用程序失败: {ex}", LogHelper.LogType.Error);
-                _cachedIsConnected = false;
-                PPTApplication = null;
+                if (ReferenceEquals(PPTApplication, pptApp)) DisconnectFromPPT();
             }
         }
 
@@ -1308,37 +1316,17 @@ namespace InkCanvasLinkage.Core.Sources
 
                 if (IsInSlideShow && PPTApplication.SlideShowWindows.Count > 0)
                 {
-                    try
-                    {
-                        var slideShowWindow = PPTApplication.SlideShowWindows[1];
-                        if (slideShowWindow?.View != null)
-                        {
-                            return (Presentation)slideShowWindow.View.Slide.Parent;
-                        }
-                    }
-                    catch (COMException comEx)
-                    {
-                        var hr = (uint)comEx.HResult;
-                        if (IsNoActivePresentationHResult(hr) || IsPPTBusyHResult(hr))
-                            return null;
-                        throw;
-                    }
+                    var view = PPTApplication.SlideShowWindows[1]?.View;
+                    if (view != null) return (Presentation)view.Slide.Parent;
                 }
 
-                if (PPTApplication.ActiveWindow?.Presentation != null)
-                {
-                    return PPTApplication.ActiveWindow.Presentation;
-                }
-
-                return CurrentPresentation;
+                return PPTApplication.ActiveWindow?.Presentation ?? CurrentPresentation;
             }
             catch (COMException comEx)
             {
                 var hr = (uint)comEx.HResult;
-                if (!IsPPTBusyHResult(hr) && (hr == 0x8001010E || hr == 0x80004005))
-                    DisconnectFromPPT();
                 if (!IsPPTBusyHResult(hr) && !IsNoActivePresentationHResult(hr))
-                    LogHelper.WriteLogToFile($"获取当前活跃演示文稿失败: {comEx.Message}", LogHelper.LogType.Warning);
+                    LogHelper.WriteLogToFile($"获取当前活跃演示文稿失败: {comEx.Message} (HR: 0x{hr:X8})", LogHelper.LogType.Warning);
                 return CurrentPresentation;
             }
             catch (Exception ex)
@@ -1485,13 +1473,6 @@ namespace InkCanvasLinkage.Core.Sources
                     return CurrentSlide.SlideNumber;
                 }
 
-                return 0;
-            }
-            catch (COMException comEx)
-            {
-                var hr = (uint)comEx.HResult;
-                if (!IsPPTBusyHResult(hr) && (hr == 0x8001010E || hr == 0x80004005))
-                    DisconnectFromPPT();
                 return 0;
             }
             catch (Exception)
