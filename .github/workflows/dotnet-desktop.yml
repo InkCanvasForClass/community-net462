@@ -36,7 +36,7 @@ jobs:
           path: |
             InkCanvas.PowerPointAddIn/bin/${{ matrix.architecture }}/Release
             InkCanvas.PPTAgent.Contracts/bin/${{ matrix.architecture }}/Release
-          key: vsto-${{ matrix.architecture }}-${{ hashFiles('InkCanvas.PowerPointAddIn/**') }}
+          key: vsto-${{ matrix.architecture }}-${{ hashFiles('InkCanvas.PowerPointAddIn/**', 'InkCanvas.PPTAgent.Contracts/**', '!InkCanvas.PPTAgent.Contracts/bin/**', '!InkCanvas.PPTAgent.Contracts/obj/**', 'build/InkCanvas.snk') }}
 
       - parallel:
           - name: Setup dotnet
@@ -169,7 +169,7 @@ jobs:
               path: |
                 InkCanvas.PowerPointAddIn/bin/x86/Release
                 InkCanvas.PPTAgent.Contracts/bin/x86/Release
-              key: vsto-x86-${{ hashFiles('InkCanvas.PowerPointAddIn/**') }}
+              key: vsto-x86-${{ hashFiles('InkCanvas.PowerPointAddIn/**', 'InkCanvas.PPTAgent.Contracts/**', '!InkCanvas.PPTAgent.Contracts/bin/**', '!InkCanvas.PPTAgent.Contracts/obj/**', 'build/InkCanvas.snk') }}
 
           - name: Restore x64
             if: matrix.architecture == 'x64' && matrix.minimize != 'true'
@@ -178,7 +178,7 @@ jobs:
               path: |
                 InkCanvas.PowerPointAddIn/bin/x64/Release
                 InkCanvas.PPTAgent.Contracts/bin/x64/Release
-              key: vsto-x64-${{ hashFiles('InkCanvas.PowerPointAddIn/**') }}
+              key: vsto-x64-${{ hashFiles('InkCanvas.PowerPointAddIn/**', 'InkCanvas.PPTAgent.Contracts/**', '!InkCanvas.PPTAgent.Contracts/bin/**', '!InkCanvas.PPTAgent.Contracts/obj/**', 'build/InkCanvas.snk') }}
 
       - name: Build the Solution
         env:

@@ -28,9 +28,11 @@ dotnet build "InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj" -c Release -
 | .NET Framework      | `net45`、`net462`、`net472`、`net48`                                    |
 | .NET                | `net5.0-windows`、`net6.0-windows`、`net8.0-windows`、`net10.0-windows` |
 
-各目标的产物位于 `bin/Release/<目标框架>/`（相对本目录）。`dotnet build` 会还原 NuGet 依赖，并为同级的 [`InkCanvas.PPTAgent.Contracts`](../InkCanvas.PPTAgent.Contracts/) 选择兼容的目标框架。协议库也单独提供 `netstandard2.0` 目标，供只引用协议类型的项目使用。构建这两个库无需安装 Office，也无需构建 VSTO 加载项。要将源码放进自己的仓库，保留以下同级目录结构，再运行相同的构建命令即可：
+各目标的产物位于 `bin/Release/<目标框架>/`（相对本目录）。`dotnet build` 会还原 NuGet 依赖，并为同级的 [`InkCanvas.PPTAgent.Contracts`](../InkCanvas.PPTAgent.Contracts/) 选择兼容的目标框架。协议库也单独提供 `netstandard2.0` 目标，供只引用协议类型的项目使用。构建这两个库无需安装 Office，也无需构建 VSTO 加载项。两库使用仓库专用的 `build/InkCanvas.snk` 做强名称签名；将源码放进自己的仓库时，请连同密钥一起保留以下目录结构：
 
 ```text
+build/
+  InkCanvas.snk
 InkCanvas.Linkage.Core/
   InkCanvas.Linkage.Core.csproj
 InkCanvas.PPTAgent.Contracts/
