@@ -8,7 +8,7 @@
 - **ViewModel** 订阅状态事件，将连接、放映和页码状态公开为可绑定属性，并将翻页等操作封装为命令。状态事件由库内部的 STA 线程派发，更新绑定属性前应切回宿主的 UI 线程。
 - **View** 绑定 ViewModel 的属性和命令，无需直接处理 PowerPoint 连接或 COM 对象。
 
-实际接入可参考 Ink Canvas 的 [`PresentationLinkViewModel`](../Ink%20Canvas/ViewModels/PresentationLinkViewModel.cs)。
+实际接入可参考 Ink Canvas 的 [`PresentationLinkViewModel`](<../Ink%20Canvas/ViewModels/PresentationLinkViewModel.cs>)。
 
 ## 独立构建
 
@@ -20,13 +20,13 @@ dotnet build "InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj" -c Release
 
 # 也可以只构建宿主需要的目标
 dotnet build "InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj" -c Release -f net48
-dotnet build "InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj" -c Release -f net10.0
+dotnet build "InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj" -c Release -f net10.0-windows
 ```
 
-| 适用宿主（Windows） | 目标框架 |
-| --- | --- |
-| .NET Framework | `net45`、`net462`、`net472`、`net48` |
-| .NET | `net5.0`、`net6.0`、`net8.0`、`net10.0` |
+| 适用宿主（Windows） | 目标框架                                                                        |
+| ------------------- | ------------------------------------------------------------------------------- |
+| .NET Framework      | `net45`、`net462`、`net472`、`net48`                                    |
+| .NET                | `net5.0-windows`、`net6.0-windows`、`net8.0-windows`、`net10.0-windows` |
 
 各目标的产物位于 `bin/Release/<目标框架>/`（相对本目录）。`dotnet build` 会还原 NuGet 依赖，并为同级的 [`InkCanvas.PPTAgent.Contracts`](../InkCanvas.PPTAgent.Contracts/) 选择兼容的目标框架。协议库也单独提供 `netstandard2.0` 目标，供只引用协议类型的项目使用。构建这两个库无需安装 Office，也无需构建 VSTO 加载项。要将源码放进自己的仓库，保留以下同级目录结构，再运行相同的构建命令即可：
 
@@ -41,7 +41,7 @@ InkCanvas.PPTAgent.Contracts/
 
 ## 引用到自己的项目
 
-推荐使用项目引用。SDK 会按宿主框架选择兼容产物，并处理项目和 NuGet 依赖。将下例的 `YourApp/YourApp.csproj` 替换为宿主项目路径：
+推荐使用项目引用。SDK 会按宿主框架选择兼容产物，并处理项目和 NuGet 依赖。现代 .NET 宿主请使用 Windows TFM（例如 `net10.0-windows`），避免 SDK 回退到 .NET Framework 产物（`NU1702`）。将下例的 `YourApp/YourApp.csproj` 替换为宿主项目路径：
 
 ```powershell
 dotnet add "YourApp/YourApp.csproj" reference "InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj"
@@ -51,19 +51,23 @@ dotnet add "YourApp/YourApp.csproj" reference "InkCanvas.Linkage.Core/InkCanvas.
 
 ## 选择联动模式
 
-| 模式 | 连接方式及运行条件 |
-| --- | --- |
-| `Com` | 直接连接当前 Windows 会话中已启动的桌面版 PowerPoint。设置 `PresentationLinkOptions.SupportWps = true` 后，找不到 PowerPoint 时也会尝试连接 WPS 演示。首次接入可用此模式。 |
-| `Rot` | 通过 Windows 运行对象表（ROT）查找已启动的 PowerPoint，无需加载项。 |
-| `Agent` | 通过命名管道接收 PowerPoint 状态并发送命令。需要另行安装并启用 [PPT Agent VSTO 加载项](../InkCanvas.PowerPointAddIn/)，并以相同权限级别运行 PowerPoint 和宿主应用。 |
+| 模式                        | 连接方式及运行条件                                                                                                                                                           |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Com`                     | 直接连接当前 Windows 会话中已启动的桌面版 PowerPoint。设置 `PresentationLinkOptions.SupportWps = true` 后，找不到 PowerPoint 时也会尝试连接 WPS 演示。首次接入可用此模式。 |
+| `Rot`                     | 通过 Windows 运行对象表（ROT）查找已启动的 PowerPoint，无需加载项。                                                                                                          |
+| `Agent`（VSTO，尚未完成） | 通过命名管道接收 PowerPoint 状态并发送命令。需要另行安装并启用 [PPT Agent VSTO 加载项](../InkCanvas.PowerPointAddIn/)，并以相同权限级别运行 PowerPoint 和宿主应用。           |
 
 ## 最小运行示例
 
-[`Sample/Program.cs`](Sample/Program.cs) 是一个独立的 .NET 10 控制台示例，直接引用联动库，并以 `Com` 模式监控 PowerPoint。示例不在主解决方案中。在 Windows 上打开一份 PowerPoint 文稿，然后从仓库根目录运行：
+[`Sample/Program.cs`](Sample/Program.cs) 是一个独立的 .NET 10 控制台示例，直接引用联动库。示例不在主解决方案中。在 Windows 上打开一份 PowerPoint 文稿，然后从仓库根目录选择一种模式运行：
 
 ```powershell
-dotnet run --project "InkCanvas.Linkage.Core/Sample/InkCanvas.Linkage.Sample.csproj"
+dotnet run --project "InkCanvas.Linkage.Core/Sample/InkCanvas.Linkage.Sample.csproj" -- --com
+dotnet run --project "InkCanvas.Linkage.Core/Sample/InkCanvas.Linkage.Sample.csproj" -- --rot
+dotnet run --project "InkCanvas.Linkage.Core/Sample/InkCanvas.Linkage.Sample.csproj" -- --vsto
 ```
+
+省略参数时使用 `--com`。`--vsto` 使用 `Agent` 后端，功能尚未完成，示例启动时会提示。
 
 在 PowerPoint 中开始放映、翻页，再按 Esc 退出放映。控制台会输出连接、放映和页码状态；`CurrentSlide` 从 1 开始，`0` 表示页码未知。回到控制台按 Enter 退出示例。
 
