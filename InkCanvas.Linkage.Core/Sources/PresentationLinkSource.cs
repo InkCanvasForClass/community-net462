@@ -169,7 +169,11 @@ namespace InkCanvasLinkage.Core.Sources
         public IReadOnlyList<PresentationThumbnail> ExportSlideThumbnails(int width, int height)
         {
             if (width <= 0 || height <= 0 || width > 4096 || height > 4096) throw new ArgumentOutOfRangeException(nameof(width));
+#if NET45
+            if (_disposed) return new PresentationThumbnail[0];
+#else
             if (_disposed) return Array.Empty<PresentationThumbnail>();
+#endif
             return _dispatcher.Invoke(() => (IReadOnlyList<PresentationThumbnail>)_backend.ExportSlideThumbnails(width, height)
                 .Where(item => item.SlideNumber > 0 && item.PngBytes != null)
                 .Select(item => new PresentationThumbnail(item.SlideNumber, item.PngBytes)).ToList().AsReadOnly());
