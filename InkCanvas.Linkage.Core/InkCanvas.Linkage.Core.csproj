@@ -5,6 +5,8 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>10</LangVersion>
     <RootNamespace>InkCanvasLinkage.Core</RootNamespace>
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>../build/InkCanvas.snk</AssemblyOriginatorKeyFile>
     <DefaultItemExcludes>$(DefaultItemExcludes);Sample/**</DefaultItemExcludes>
     <NoWarn>NU1701</NoWarn>
   </PropertyGroup>
