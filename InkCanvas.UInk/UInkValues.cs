@@ -32,7 +32,7 @@ namespace InkUInk
                 double d = (double)raw;
                 if (double.IsNaN(d) || double.IsInfinity(d)) return false;
                 if (Math.Floor(d) != d) return false;
-                if (d < long.MinValue || d > long.MaxValue) return false;
+                if (d < long.MinValue || d >= 9223372036854775808d) return false;
                 value = (long)d;
                 return true;
             }
@@ -55,7 +55,7 @@ namespace InkUInk
                 double d = (double)raw;
                 if (double.IsNaN(d) || double.IsInfinity(d) || d < 0) return false;
                 if (Math.Floor(d) != d) return false;
-                if (d > ulong.MaxValue) return false;
+                if (d >= 18446744073709551616d) return false;
                 value = (ulong)d;
                 return true;
             }
@@ -127,12 +127,12 @@ namespace InkUInk
             return TryGetDouble(Get(map, key), out v) ? v : (double?)null;
         }
 
-        /// <summary>有限数校验；NaN / Infinity 视为字段无效。</summary>
+        /// <summary>从 MessagePack 数值无损读取 float32，返回 double 便于后续计算。</summary>
         public static double? FiniteDouble(IDictionary<string, object> map, string key)
         {
             double v;
             if (!TryGetDouble(Get(map, key), out v)) return null;
-            if (double.IsNaN(v) || double.IsInfinity(v)) return null;
+            if (double.IsNaN(v) || double.IsInfinity(v) || (double)(float)v != v) return null;
             return v;
         }
 
@@ -176,7 +176,7 @@ namespace InkUInk
             {
                 double v;
                 if (!TryGetDouble(arr[i], out v)) return null;
-                if (double.IsNaN(v) || double.IsInfinity(v)) return null;
+                if (double.IsNaN(v) || double.IsInfinity(v) || (double)(float)v != v) return null;
                 result[i] = v;
             }
             return result;

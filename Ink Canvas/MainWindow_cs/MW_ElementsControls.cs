@@ -2651,15 +2651,7 @@ namespace Ink_Canvas
                 var clonedStrokes = strokes.Clone();
 
                 // 为每个墨迹添加位置偏移以避免重叠
-                foreach (var stroke in clonedStrokes)
-                {
-                    var offsetPoints = new StylusPointCollection();
-                    foreach (var point in stroke.StylusPoints)
-                    {
-                        offsetPoints.Add(new StylusPoint(point.X + 20, point.Y + 20, point.PressureFactor));
-                    }
-                    stroke.StylusPoints = offsetPoints;
-                }
+                clonedStrokes.Transform(new Matrix(1, 0, 0, 1, 20, 20), false);
 
                 // 添加到画布
                 inkCanvas.Strokes.Add(clonedStrokes);
@@ -2692,15 +2684,7 @@ namespace Ink_Canvas
                 var clonedStrokes = strokes.Clone();
 
                 // 为每个墨迹添加位置偏移以避免重叠
-                foreach (var stroke in clonedStrokes)
-                {
-                    var offsetPoints = new StylusPointCollection();
-                    foreach (var point in stroke.StylusPoints)
-                    {
-                        offsetPoints.Add(new StylusPoint(point.X + 20, point.Y + 20, point.PressureFactor));
-                    }
-                    stroke.StylusPoints = offsetPoints;
-                }
+                clonedStrokes.Transform(new Matrix(1, 0, 0, 1, 20, 20), false);
 
                 // 创建新页面
                 BtnWhiteBoardAdd_Click(null, null);

@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Linq;
 using System.Windows;
 using System.Windows.Ink;
 using System.Windows.Input;
@@ -36,6 +39,8 @@ namespace Ink_Canvas.Helpers
 
         /// <summary>复用已有页面的 pageGuid，按页序对应；缺项时生成新 GUID。</summary>
         public IList<string> PageGuids { get; set; }
+
+        public IList<UInkBackground> Backgrounds { get; set; }
     }
 
     /// <summary>
@@ -43,7 +48,7 @@ namespace Ink_Canvas.Helpers
     ///
     /// 笔锋：ICCE 的渲染宽度是 <c>DrawingAttributes.Width × clamp(0.42 + 1.16 × pressure, 0.22, 2.1)</c>
     /// （见 MultiTouchInput.PressureToVisualScale），UInk 要求逐点宽度，因此写入时按同一公式换算成
-    /// 每个点的 <c>width</c>，读取时再反算回 PressureFactor。
+    /// 每个点的 <c>width</c>，读取时直接用逐点宽度生成覆盖区域。
     ///
     /// 擦除与清空在 ICCE 中是破坏性的（笔画已被切分或删除），所以写出的是「已烘焙」的紧凑内容，
     /// 不需要 Erase Ink / Clear 块——这正好符合 COMPAT-5 的兼容导出结果。
@@ -59,14 +64,6 @@ namespace Ink_Canvas.Helpers
         {
             if (ignorePressure) return 1.0;
             return Math.Max(PressureScaleMin, Math.Min(PressureScaleMax, PressureScaleBase + PressureScaleGain * pressure));
-        }
-
-        private static double VisualScaleToPressure(double scale)
-        {
-            double pressure = (scale - PressureScaleBase) / PressureScaleGain;
-            if (pressure < 0.01) return 0.01;
-            if (pressure > 1.0) return 1.0;
-            return pressure;
         }
 
         private static uint ToFallback(Color color)
@@ -92,6 +89,23 @@ namespace Ink_Canvas.Helpers
         public static UInkInk ToInk(Stroke stroke, uint contentId, uint undoId, double dpiScale = 1.0)
         {
             if (stroke == null) return null;
+            if (stroke is RenderedStroke rendered && rendered.HasDrawing && rendered.Source is UInkInk imported)
+            {
+                Matrix map = rendered.SourceTransform;
+                map.Scale(dpiScale, dpiScale);
+                double scale = Math.Sqrt(Math.Abs(map.Determinant));
+                var copy = (UInkInk)imported.Copy();
+                copy.ContentId = contentId;
+                copy.UndoId = undoId;
+                foreach (var point in copy.Points)
+                {
+                    Point position = map.Transform(new Point(point.X, point.Y));
+                    point.X = position.X;
+                    point.Y = position.Y;
+                    point.Width *= scale;
+                }
+                return copy;
+            }
 
             var attributes = stroke.DrawingAttributes;
             bool rectangleNib = attributes.StylusTip == StylusTip.Rectangle;
@@ -107,7 +121,7 @@ namespace Ink_Canvas.Helpers
                 UndoId = undoId,
                 InkType = highlighter ? UInkInkType.Highlighter : UInkInkType.Pen,
                 Color = new UInkColor(ToFallback(attributes.Color)),
-                Opacity = ToOpacity(attributes.Color),
+                Opacity = highlighter ? 0.5 : ToOpacity(attributes.Color),
                 Texture = 0
             };
 
@@ -147,59 +161,131 @@ namespace Ink_Canvas.Helpers
             var absolute = ink.Points;
             if (absolute.Count == 0) return null;
 
-            double sum = 0;
-            for (int i = 0; i < absolute.Count; i++) sum += absolute[i].Width;
-            double average = Math.Max(0.01, sum / absolute.Count);
-            double width = average * transform.M11;
-
             bool rectangleNib = ink.Nib != null && ink.Nib.IsRectangle;
-
+            double width = absolute[0].Width * Math.Sqrt(Math.Abs(transform.Determinant));
             var attributes = new DrawingAttributes
             {
                 Color = FromFallback(ink.Color != null ? ink.Color.Fallback : 0, ink.Opacity),
                 FitToCurve = false,
-                IsHighlighter = ink.InkType == UInkInkType.Highlighter,
                 StylusTip = rectangleNib ? StylusTip.Rectangle : StylusTip.Ellipse,
-                IgnorePressure = rectangleNib
+                IgnorePressure = true,
+                Height = ClampStylusSize(width),
+                Width = ClampStylusSize(rectangleNib ? width * ink.Nib.Aspect : width)
             };
-
-            if (rectangleNib)
-            {
-                attributes.Height = ClampStylusSize(width);
-                attributes.Width = ClampStylusSize(width * ink.Nib.Aspect);
-            }
-            else
-            {
-                attributes.Width = ClampStylusSize(width);
-                attributes.Height = attributes.Width;
-            }
-
             var points = new StylusPointCollection();
-            for (int i = 0; i < absolute.Count; i++)
+            foreach (var point in absolute)
             {
-                var point = absolute[i];
-                float pressure = rectangleNib
-                    ? 0.5f
-                    : (float)VisualScaleToPressure(point.Width / average);
-
                 Point position = transform.Transform(new Point(point.X, point.Y));
-                var stylusPoint = new StylusPoint(position.X, position.Y, pressure);
-                points.Add(stylusPoint);
+                points.Add(new StylusPoint(position.X, position.Y));
             }
+            Geometry coverage = BuildInkCoverage(ink, rectangleNib);
+            var drawing = new GeometryDrawing(new SolidColorBrush(attributes.Color), null, coverage);
+            return new RenderedStroke(points, attributes, drawing, ink, transform);
+        }
 
-            if (points.Count == 1)
+        private static Geometry BuildInkCoverage(UInkInk ink, bool rectangleNib)
+        {
+            var points = ink.Points.Select(p => new Point(p.X, p.Y)).ToArray();
+            var directions = new Vector[points.Length];
+            Vector next = default;
+            for (int i = points.Length - 2; i >= 0; i--)
             {
-                // 单点笔迹：复制一个极小位移的点，保证 WPF 能画出圆点。
-                points.Add(new StylusPoint(points[0].X + 0.01, points[0].Y, points[0].PressureFactor));
+                Vector delta = points[i + 1] - points[i];
+                if (delta.LengthSquared > 0) { delta.Normalize(); next = delta; }
+                directions[i] = next;
             }
+            int cap = next.LengthSquared == 0 ? 0 : ink.Cap.GetValueOrDefault();
+            var path = new StreamGeometry { FillRule = FillRule.Nonzero };
+            using (var geometry = path.Open())
+            {
+                Vector previous = default;
+                Point[] previousTip = null;
+                for (int i = 0; i < points.Length; i++)
+                {
+                    Point point = points[i];
+                    double radius = ink.Points[i].Width / 2;
+                    if (i > 0 && points[i] != points[i - 1])
+                    {
+                        previous = points[i] - points[i - 1];
+                        previous.Normalize();
+                    }
+                    if (rectangleNib)
+                    {
+                        Vector axis = new Vector(1, 0);
+                        if (ink.Nib.Orientation == 1 && (previous.LengthSquared > 0 || directions[i].LengthSquared > 0))
+                        {
+                            axis = previous + directions[i];
+                            if (axis.LengthSquared == 0) axis = directions[i];
+                            axis.Normalize();
+                        }
+                        Vector x = axis * (radius * ink.Nib.Aspect);
+                        Vector y = new Vector(-axis.Y, axis.X) * radius;
+                        var tip = new[] { point - x - y, point + x - y, point + x + y, point - x + y };
+                        AddFigure(geometry, previousTip == null ? tip : ConvexHull(previousTip.Concat(tip)), true);
+                        previousTip = tip;
+                        continue;
+                    }
 
-            return new Stroke(points, attributes);
+                    bool flatStart = i == 0 && (cap == 1 || cap == 2);
+                    bool flatEnd = i == points.Length - 1 && (cap == 1 || cap == 2);
+                    if (!flatStart && !flatEnd)
+                    {
+                        var left = point - new Vector(radius, 0);
+                        var right = point + new Vector(radius, 0);
+                        var size = new Size(radius, radius);
+                        geometry.BeginFigure(left, true, true);
+                        geometry.ArcTo(right, size, 0, false, SweepDirection.Clockwise, true, false);
+                        geometry.ArcTo(left, size, 0, false, SweepDirection.Clockwise, true, false);
+                    }
+                    if (i == 0 || point == points[i - 1]) continue;
+                    Point start = points[i - 1];
+                    double startRadius = ink.Points[i - 1].Width / 2;
+                    Vector normal = new Vector(-previous.Y, previous.X);
+                    bool flatFront = i == 1 && (cap == 1 || cap == 2);
+                    if (cap == 1 && flatFront) start -= previous * startRadius;
+                    if (cap == 1 && flatEnd) point += previous * radius;
+                    double slope = (startRadius - radius) / (point - start).Length;
+                    if (flatFront || flatEnd) slope = 0;
+                    if (Math.Abs(slope) >= 1) continue;
+                    Vector margin = normal * Math.Sqrt(1 - slope * slope);
+                    Vector tangent = previous * slope;
+                    AddFigure(geometry, new[] { start + (tangent - margin) * startRadius, point + (tangent - margin) * radius,
+                        point + (tangent + margin) * radius, start + (tangent + margin) * startRadius }, true);
+                }
+            }
+            return path;
+        }
+
+        private static Point[] ConvexHull(IEnumerable<Point> points)
+        {
+            var sorted = points.OrderBy(p => p.X).ThenBy(p => p.Y).ToArray();
+            var hull = new List<Point>();
+            void AddHalf(IEnumerable<Point> half)
+            {
+                int first = hull.Count;
+                foreach (Point point in half)
+                {
+                    while (hull.Count > first + 1 && Vector.CrossProduct(hull[hull.Count - 1] - hull[hull.Count - 2], point - hull[hull.Count - 1]) <= 0)
+                        hull.RemoveAt(hull.Count - 1);
+                    hull.Add(point);
+                }
+                hull.RemoveAt(hull.Count - 1);
+            }
+            AddHalf(sorted);
+            AddHalf(sorted.Reverse());
+            return hull.ToArray();
+        }
+
+        private static void AddFigure(StreamGeometryContext geometry, Point[] points, bool closed)
+        {
+            geometry.BeginFigure(points[0], closed, closed);
+            for (int i = 1; i < points.Length; i++) geometry.LineTo(points[i], true, false);
         }
 
         private static double ClampStylusSize(double size)
             => Math.Max(DrawingAttributes.MinWidth, Math.Min(DrawingAttributes.MaxWidth, size));
 
-        /// <summary>把 UInk Shape 采样为轮廓笔画。单页导入不保留填充和虚线。</summary>
+        /// <summary>分别绘制 Shape 的填充、描边和端头。</summary>
         public static StrokeCollection ToStrokes(UInkShape shape, Matrix transform = default)
         {
             if (shape == null || shape.Geometry == null) return null;
@@ -208,32 +294,248 @@ namespace Ink_Canvas.Helpers
             var points = BuildShapePoints(shape);
             if (points == null || points.Count < 2) return result;
 
-            double width = ClampStylusSize((shape.Stroke?.Width ?? 1.0) * transform.M11);
-
-            double opacity = shape.Stroke != null ? shape.Stroke.Opacity : 1.0;
-            uint fallback = shape.Stroke != null && shape.Stroke.Color != null
-                ? shape.Stroke.Color.Fallback
-                : (shape.Fill != null && shape.Fill.Color != null ? shape.Fill.Color.Fallback : 0u);
-
+            bool closed = shape.ShapeType != UInkShapeType.Line && shape.ShapeType != UInkShapeType.Polyline;
+            var positions = points.Select(p => new Point(p.X, p.Y)).ToArray();
+            Geometry outline = ShapeOutline(shape, positions, closed);
+            Brush fill = closed && shape.Fill != null ? new SolidColorBrush(FromFallback(shape.Fill.Color?.Fallback ?? 0, shape.Fill.Opacity)) : null;
+            var style = shape.Stroke;
+            Pen pen = null;
+            if (style != null)
+            {
+                PenLineCap cap = style.LineCap == 1 ? PenLineCap.Square : style.LineCap == 2 ? PenLineCap.Flat : PenLineCap.Round;
+                pen = new Pen(new SolidColorBrush(FromFallback(style.Color?.Fallback ?? 0, style.Opacity)), style.Width)
+                {
+                    StartLineCap = cap, EndLineCap = cap, DashCap = cap, MiterLimit = 4,
+                    LineJoin = style.LineJoin == 1 ? PenLineJoin.Miter : style.LineJoin == 2 ? PenLineJoin.Bevel : PenLineJoin.Round
+                };
+                if (style.DashArray != null && style.DashArray.Sum() > 0)
+                    pen.DashStyle = new DashStyle(style.DashArray.Select(d => d / style.Width), style.DashOffset / style.Width);
+            }
+            var drawing = new DrawingGroup();
+            drawing.Children.Add(new GeometryDrawing(fill, pen, outline));
+            if (!closed && pen != null)
+            {
+                if (style.StartMarker == 1) AddArrow(drawing, pen, positions);
+                if (style.EndMarker == 1) AddArrow(drawing, pen, positions.Reverse());
+            }
+            double width = ClampStylusSize((style?.Width ?? 1.0) * Math.Sqrt(Math.Abs(transform.Determinant)));
             var attributes = new DrawingAttributes
             {
-                Color = FromFallback(fallback, opacity),
+                Color = ((pen?.Brush ?? fill) as SolidColorBrush)?.Color ?? Colors.Transparent,
                 Width = width,
                 Height = width,
-                FitToCurve = false,
-                StylusTip = StylusTip.Ellipse,
                 IgnorePressure = true
             };
-
             var collection = new StylusPointCollection();
-            foreach (var point in points)
+            foreach (Point point in positions)
             {
-                Point position = transform.Transform(new Point(point.X, point.Y));
+                Point position = transform.Transform(point);
                 collection.Add(new StylusPoint(position.X, position.Y));
             }
-
-            if (collection.Count >= 2) result.Add(new Stroke(collection, attributes));
+            result.Add(new RenderedStroke(collection, attributes, drawing, shape, transform));
             return result;
+        }
+
+        private static Geometry ShapeOutline(UInkShape shape, Point[] points, bool closed)
+        {
+            var g = shape.Geometry;
+            if (shape.ShapeType == UInkShapeType.Rectangle || shape.ShapeType == UInkShapeType.Square ||
+                shape.ShapeType == UInkShapeType.Ellipse || shape.ShapeType == UInkShapeType.Circle)
+            {
+                double w = g.Width ?? g.Size ?? 2 * g.Radius.GetValueOrDefault();
+                double h = g.Height ?? g.Size ?? 2 * g.Radius.GetValueOrDefault();
+                var box = new Rect(g.CenterX.Value - w / 2, g.CenterY.Value - h / 2, w, h);
+                var rotate = new RotateTransform(g.Rotation * 180 / Math.PI, g.CenterX.Value, g.CenterY.Value);
+                if (shape.ShapeType == UInkShapeType.Ellipse || shape.ShapeType == UInkShapeType.Circle)
+                    return new EllipseGeometry(box) { Transform = rotate };
+                return new RectangleGeometry(box, g.CornerRadiusX.GetValueOrDefault(), g.CornerRadiusY.GetValueOrDefault(), rotate);
+            }
+            var path = new StreamGeometry { FillRule = FillRule.Nonzero };
+            using (var geometry = path.Open()) AddFigure(geometry, points, closed);
+            return path;
+        }
+
+        private static void AddArrow(DrawingGroup drawing, Pen pen, IEnumerable<Point> positions)
+        {
+            Point tip = positions.First();
+            foreach (Point point in positions.Skip(1))
+            {
+                Vector direction = point - tip;
+                if (direction.LengthSquared == 0) continue;
+                direction.Normalize();
+                Vector wing = new Vector(-direction.Y, direction.X) * pen.Thickness * 1.5;
+                Point basePoint = tip + direction * pen.Thickness * 3;
+                var outline = new StreamGeometry();
+                using (var geometry = outline.Open()) AddFigure(geometry, new[] { basePoint + wing, tip, basePoint - wing }, false);
+                var solid = pen.Clone();
+                solid.DashStyle = DashStyles.Solid;
+                drawing.Children.Add(new GeometryDrawing(null, solid, outline));
+                return;
+            }
+        }
+
+        private static readonly ConditionalWeakTable<StylusPointCollection, MatrixTransform> SavedDrawingTransforms =
+            new ConditionalWeakTable<StylusPointCollection, MatrixTransform>();
+
+        internal static StylusPointCollection CapturePoints(Stroke stroke)
+        {
+            var points = stroke.StylusPoints.Clone();
+            if (stroke is RenderedStroke rendered && rendered.HasDrawing)
+                SavedDrawingTransforms.Add(points, new MatrixTransform(rendered.SourceTransform));
+            return points;
+        }
+
+        internal static void RestorePoints(Stroke stroke, StylusPointCollection points)
+        {
+            if (stroke is RenderedStroke rendered && SavedDrawingTransforms.TryGetValue(points, out var transform))
+                rendered.RestoreDrawing(points.Clone(), transform.Value);
+            else
+                stroke.StylusPoints = points;
+        }
+
+        private sealed class RenderedStroke : Stroke
+        {
+            private readonly Drawing drawing;
+            private bool transforming;
+
+            public RenderedStroke(StylusPointCollection points, DrawingAttributes attributes, Drawing drawing, UInkBlock source, Matrix transform)
+                : base(points, attributes)
+            {
+                drawing.Freeze();
+                this.drawing = drawing;
+                Source = source;
+                SourceTransform = transform;
+                HasDrawing = true;
+            }
+
+            public UInkBlock Source { get; }
+            public Matrix SourceTransform { get; private set; }
+            public bool HasDrawing { get; private set; }
+            public object UndoGroup { get; set; }
+
+            protected override void DrawCore(DrawingContext context, DrawingAttributes attributes)
+            {
+                if (!HasDrawing) { base.DrawCore(context, attributes); return; }
+                context.PushTransform(new MatrixTransform(SourceTransform));
+                context.DrawDrawing(drawing);
+                context.Pop();
+            }
+
+            public override Rect GetBounds() => HasDrawing && !drawing.Bounds.IsEmpty
+                ? new MatrixTransform(SourceTransform).TransformBounds(drawing.Bounds) : base.GetBounds();
+
+            public override void Transform(Matrix matrix, bool applyToStylusTip)
+            {
+                if (!HasDrawing) { base.Transform(matrix, applyToStylusTip); return; }
+                Matrix before = SourceTransform;
+                SourceTransform = Matrix.Multiply(before, matrix);
+                transforming = true;
+                try { base.Transform(matrix, applyToStylusTip); }
+                catch { SourceTransform = before; throw; }
+                finally { transforming = false; }
+            }
+
+            public void RestoreDrawing(StylusPointCollection points, Matrix matrix)
+            {
+                SourceTransform = matrix;
+                HasDrawing = true;
+                transforming = true;
+                try { StylusPoints = points; }
+                finally { transforming = false; }
+            }
+
+            protected override void OnStylusPointsReplaced(StylusPointsReplacedEventArgs e)
+            {
+                // WPF 的逐点擦除用截短后的点替换原轨迹。
+                if (!transforming) HasDrawing = false;
+                base.OnStylusPointsReplaced(e);
+            }
+
+            protected override void OnStylusPointsChanged(EventArgs e)
+            {
+                if (!transforming) HasDrawing = false;
+                base.OnStylusPointsChanged(e);
+            }
+        }
+
+        private static UInkBlock ToBlock(Stroke stroke, uint id, uint undoId, double dpiScale)
+        {
+            if (!(stroke is RenderedStroke rendered) || !rendered.HasDrawing || rendered.Source is UInkInk)
+                return ToInk(stroke, id, undoId, dpiScale);
+
+            Matrix map = rendered.SourceTransform;
+            map.Scale(dpiScale, dpiScale);
+            var block = rendered.Source.Copy();
+            block.ContentId = id;
+            block.UndoId = undoId;
+            if (block is UInkMedia media)
+            {
+                media.Transform = new[] { map.M11, map.M12, map.M21, map.M22, map.OffsetX, map.OffsetY };
+                if (media.ResourceData != null)
+                {
+                    using (var hash = SHA256.Create())
+                        media.Path = "media/" + BitConverter.ToString(hash.ComputeHash(media.ResourceData)).Replace("-", "").ToLowerInvariant();
+                }
+                return media;
+            }
+
+            var shape = (UInkShape)block;
+            double scale = Math.Sqrt(Math.Abs(map.Determinant));
+            var geometry = shape.Geometry;
+            for (int i = 0; i < geometry.Points.Count; i++)
+            {
+                var point = geometry.Points[i];
+                var position = map.Transform(new Point(point.X, point.Y));
+                geometry.Points[i] = new UInkGeomPoint { X = position.X, Y = position.Y };
+            }
+            if (geometry.CenterX.HasValue && geometry.CenterY.HasValue)
+            {
+                var center = map.Transform(new Point(geometry.CenterX.Value, geometry.CenterY.Value));
+                geometry.CenterX = center.X;
+                geometry.CenterY = center.Y;
+                geometry.Rotation += Math.Atan2(map.M12, map.M11);
+                geometry.Width *= scale;
+                geometry.Height *= scale;
+                geometry.Size *= scale;
+                geometry.Radius *= scale;
+                geometry.CornerRadiusX *= scale;
+                geometry.CornerRadiusY *= scale;
+            }
+            if (shape.Stroke != null)
+            {
+                shape.Stroke.Width *= scale;
+                shape.Stroke.DashOffset *= scale;
+                shape.Stroke.DashArray = shape.Stroke.DashArray?.Select(d => d * scale).ToArray();
+            }
+            // 画布映射改变几何坐标；预设构造参数不能沿用。
+            shape.Object = null;
+            return shape;
+        }
+
+        internal static Brush BackgroundBrush(UInkBackground background)
+        {
+            if (background?.Color == null) return Brushes.Transparent;
+            var color = FromFallback(background.Color.Fallback, 1);
+            var fill = new SolidColorBrush(color);
+            if (background.Pattern != 1 && background.Pattern != 2) return fill;
+
+            const double size = 20;
+            Color mark = color.R + color.G + color.B > 384 ? Color.FromArgb(64, 0, 0, 0) : Color.FromArgb(75, 255, 255, 255);
+            var pattern = new SolidColorBrush(mark);
+            var tile = new DrawingGroup();
+            using (var context = tile.Open())
+            {
+                context.DrawRectangle(fill, null, new Rect(0, 0, size, size));
+                if (background.Pattern == 1) context.DrawEllipse(pattern, null, new Point(size / 2, size / 2), 1, 1);
+                else
+                {
+                    context.DrawRectangle(pattern, null, new Rect(0, 0, size, 1));
+                    context.DrawRectangle(pattern, null, new Rect(0, 1, 1, size - 1));
+                }
+            }
+            var brush = new DrawingBrush(tile) { TileMode = TileMode.Tile, ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, size, size) };
+            brush.Freeze();
+            return brush;
         }
 
         private static List<UInkGeomPoint> BuildShapePoints(UInkShape shape)
@@ -386,6 +688,7 @@ namespace Ink_Canvas.Helpers
                     PageGuid = pageGuid,
                     PageIndex = (uint)pageIndex,
                     PageNumber = (uint)(pageIndex + 1),
+                    Background = options.Backgrounds != null && pageIndex < options.Backgrounds.Count ? options.Backgrounds[pageIndex] : null,
                     LayerIndex = 0,
                     LayerNumber = 0,
                     // PPT 场景按页码绑定：没有 SlideID 时写 binding = 1（CANVAS-13）。
@@ -396,11 +699,16 @@ namespace Ink_Canvas.Helpers
                 var strokes = pages[pageIndex] ?? new StrokeCollection();
 
                 uint contentId = 0;
+                uint undoId = 0;
+                object previousGroup = null;
                 foreach (Stroke stroke in strokes)
                 {
-                    var ink = ToInk(stroke, contentId, contentId, options.DpiScale);
-                    if (ink == null) continue;
-                    layer.Blocks.Add(ink);
+                    object group = (stroke as RenderedStroke)?.UndoGroup;
+                    if (contentId > 0 && (group == null || !ReferenceEquals(group, previousGroup))) undoId++;
+                    var block = ToBlock(stroke, contentId, undoId, options.DpiScale);
+                    if (block == null) continue;
+                    layer.Blocks.Add(block);
+                    previousGroup = group;
                     contentId++;
                 }
 
@@ -420,7 +728,8 @@ namespace Ink_Canvas.Helpers
         }
 
         /// <summary>把 UInk 文档的一页转换为 StrokeCollection。</summary>
-        public static StrokeCollection ToStrokeCollection(UInkPage page, out string warning, double dpiScale = 1.0)
+        public static StrokeCollection ToStrokeCollection(UInkPage page, out string warning, double dpiScale = 1.0,
+            UInkResourceArchive resources = null, List<StrokeCollection> undoGroups = null)
         {
             warning = null;
             var result = new StrokeCollection();
@@ -432,6 +741,7 @@ namespace Ink_Canvas.Helpers
             var transform = new Matrix(scale, 0, 0, scale, -(viewport?.X ?? 0) * scale, -(viewport?.Y ?? 0) * scale);
 
             bool skippedErase = false;
+            bool missingResources = false;
 
             foreach (var layer in page.Layers)
             {
@@ -440,13 +750,16 @@ namespace Ink_Canvas.Helpers
                     if (layer.Blocks[i] is UInkClear) lastClear = i;
 
                 // CLEAR-7：未实现 Inkeys 附加级的读取器只显示最后一个 Clear 之后的内容。
+                StrokeCollection group = null;
+                object groupKey = null;
+                uint? previousUndo = null;
                 for (int i = lastClear + 1; i < layer.Blocks.Count; i++)
                 {
                     var block = layer.Blocks[i];
 
-                    if (block is UInkInk)
+                    Stroke stroke = null;
+                    if (block is UInkInk ink)
                     {
-                        var ink = (UInkInk)block;
                         if (ink.InkType == UInkInkType.Erase)
                         {
                             // INK-11：不支持 Inkeys 附加级时必须跳过 Erase Ink。
@@ -454,18 +767,58 @@ namespace Ink_Canvas.Helpers
                             continue;
                         }
 
-                        var stroke = ToStroke(ink, transform);
-                        if (stroke != null) result.Add(stroke);
+                        stroke = ToStroke(ink, transform);
                     }
-                    else if (block is UInkShape)
+                    else if (block is UInkShape shape)
                     {
-                        var strokes = ToStrokes((UInkShape)block, transform);
-                        if (strokes != null) result.Add(strokes);
+                        var strokes = ToStrokes(shape, transform);
+                        if (strokes?.Count > 0) stroke = strokes[0];
                     }
+                    else if (block is UInkMedia media)
+                    {
+                        if (media.Width.GetValueOrDefault() <= 0 || media.Height.GetValueOrDefault() <= 0)
+                        {
+                            missingResources = true;
+                            continue;
+                        }
+                        var resource = (UInkMedia)media.Copy();
+                        var drawing = UInkMediaDrawing.Create(resource, resources, out bool missing);
+                        missingResources |= missing;
+                        Matrix map = Matrix.Identity;
+                        if (media.Transform?.Length == 6)
+                        {
+                            var m = media.Transform;
+                            map = new Matrix(m[0], m[1], m[2], m[3], m[4], m[5]);
+                        }
+                        map.Append(transform);
+                        var points = new StylusPointCollection();
+                        double w = media.Width.Value, h = media.Height.Value;
+                        foreach (Point corner in new[] { new Point(0, 0), new Point(w, 0), new Point(w, h), new Point(0, h), new Point(0, 0) })
+                        {
+                            Point p = map.Transform(corner);
+                            points.Add(new StylusPoint(p.X, p.Y));
+                        }
+                        stroke = new RenderedStroke(points, new DrawingAttributes(), drawing, resource, map);
+                    }
+                    if (stroke == null) continue;
+                    if (previousUndo != block.UndoId)
+                    {
+                        groupKey = new object();
+                        if (undoGroups != null)
+                        {
+                            group = new StrokeCollection();
+                            undoGroups.Add(group);
+                        }
+                    }
+                    previousUndo = block.UndoId;
+                    group?.Add(stroke);
+                    if (stroke is RenderedStroke rendered) rendered.UndoGroup = groupKey;
+                    result.Add(stroke);
                 }
             }
 
             if (skippedErase) warning = "文件使用了 UInk 的橡皮轨迹（Erase Ink），当前版本按规范跳过，显示结果可能与原软件不同";
+            if (missingResources) warning = (warning == null ? "" : warning + "；") + "部分 UInk 媒体缺失或不受支持，已保留其位置";
             return result;
         }
     }

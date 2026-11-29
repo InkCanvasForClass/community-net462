@@ -1318,6 +1318,9 @@ namespace Ink_Canvas
                 // 重置白板状态
                 WhiteboardTotalCount = totalPages;
                 CurrentWhiteboardIndex = 1;
+                EnsureWhiteboardPageCapacity(totalPages);
+                Array.Clear(uinkPageBackgrounds, 1, uinkPageBackgrounds.Length - 1);
+                ApplyUInkBackground(1);
                 ResetInkFreezePageStates();
 
                 // 清空历史记录

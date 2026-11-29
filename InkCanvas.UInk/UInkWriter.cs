@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using InkUInk.Model;
 using InkUInk.MsgPack;
 
@@ -28,14 +31,22 @@ namespace InkUInk
         /// <summary>完整保存是否允许替换目标文件。导出副本时可禁止覆盖。</summary>
         public bool Overwrite { get; set; } = true;
 
+        /// <summary>调用方已明确确认可覆盖导入的源文件，即使无法保留其全部内容。</summary>
+        public bool ConfirmOverwriteSource { get; set; }
+
         /// <summary>
         /// 目标等级。低于 Full 时合并图层、只保留首个 Device；低于 Standard 时丢弃 Media；
         /// 低于 Inkeys 时丢弃 Clear 及其之前的内容（COMPAT-5）。
         /// </summary>
         public UInkTargetLevel TargetLevel { get; set; } = UInkTargetLevel.Inkeys;
 
-        /// <summary>写入 version（VER-2：1.1 写入器必须写 11）。</summary>
+        /// <summary>保留旧调用方的属性；1.1 编码始终写 11。</summary>
         public ushort Version { get; set; } = 11;
+
+        /// <summary>新 Media 的 ZIP 资源包路径；默认使用 ReadFile 读入文件的同名资源包。</summary>
+        public string ResourceArchivePath { get; set; }
+
+        internal bool IsCompatibilityCopy => TargetLevel < UInkTargetLevel.Inkeys || DropContentBeforeLastClear || SkipMedia;
 
         /// <summary>规范化过程中的提示，用于诊断被修正或丢弃的内容。</summary>
         public List<string> Warnings { get; } = new List<string>();
@@ -50,28 +61,67 @@ namespace InkUInk
     {
         public static void WriteFile(UInkDocument document, string path, UInkWriteOptions options = null)
         {
-            // SAVE-1：先写临时文件，再整体替换。
+            if (document == null) throw new ArgumentNullException(nameof(document));
+            options = options ?? new UInkWriteOptions();
             string fullPath = Path.GetFullPath(path);
-            string directory = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory)) Directory.CreateDirectory(directory);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath));
 
-            string temp = Path.Combine(directory, Path.GetFileName(fullPath) + ".tmp-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string key;
+            using (var hash = SHA256.Create())
+                key = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant())));
+            using (var gate = new Mutex(false, "InkCanvas-UInk-" + key))
+            {
+                try { gate.WaitOne(); }
+                catch (AbandonedMutexException) { }
+                try { WriteFileLocked(document, fullPath, options); }
+                finally { gate.ReleaseMutex(); }
+            }
+        }
+
+        private static void WriteFileLocked(UInkDocument document, string path, UInkWriteOptions options)
+        {
+            string extra = path + ".extra";
+            bool overwrite = options.Overwrite && !options.IsCompatibilityCopy;
+            if (!overwrite && (File.Exists(path) || File.Exists(extra)))
+                throw new IOException("UInk 副本目标已存在");
+            if (!options.ConfirmOverwriteSource && (string.Equals(document.SourcePath, path, StringComparison.OrdinalIgnoreCase) ||
+                (File.Exists(path) && (document.Status != UInkReadStatus.Ok || document.HasUnknownContent))))
+                throw new IOException("覆盖导入的 UInk 源文件需要明确确认（TYPE-12）");
+
+            var normalized = Normalize(document, options);
+            string temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+            string tempExtra = temp + ".extra";
 
             try
             {
-                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    Write(document, stream, options);
+                    Encode(normalized, stream);
                     stream.Flush(true);
                 }
 
-                if (options?.Overwrite != false && File.Exists(fullPath)) File.Replace(temp, fullPath, null);
-                else File.Move(temp, fullPath);
+                Validate(normalized, UInkReader.ReadFile(temp));
+
+                var needed = UInkResourceArchive.Paths(normalized.Layers);
+                if (needed.Count > 0)
+                {
+                    var old = File.Exists(path) ? UInkResourceArchive.Paths(UInkReader.ReadFile(path).Layers) : new HashSet<string>(StringComparer.Ordinal);
+                    string source = options.ResourceArchivePath == null
+                        ? (document.SourcePath == null ? null : document.SourcePath + ".extra")
+                        : Path.GetFullPath(options.ResourceArchivePath);
+                    UInkResourceArchive.WriteUnion(tempExtra, extra, old, source, needed, normalized.Layers, options.Warnings);
+                    if (overwrite && File.Exists(extra)) File.Replace(tempExtra, extra, null);
+                    else File.Move(tempExtra, extra);
+                }
+
+                // 资源并集先提交；若主文件替换失败，旧主文件仍可访问原资源。
+                if (overwrite && File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
             }
-            catch
+            finally
             {
                 try { if (File.Exists(temp)) File.Delete(temp); } catch { }
-                throw;
+                try { if (File.Exists(tempExtra)) File.Delete(tempExtra); } catch { }
             }
         }
 
@@ -89,14 +139,19 @@ namespace InkUInk
             if (document == null) throw new ArgumentNullException(nameof(document));
             if (stream == null) throw new ArgumentNullException(nameof(stream));
 
-            options = options ?? new UInkWriteOptions();
-            if (options.Version < 10 || options.Version > 19) options.Version = 11;
+            Encode(Normalize(document, options ?? new UInkWriteOptions()), stream);
+        }
 
-            var normalized = UInkNormalizer.Build(document, options);
-
+        private static UInkNormalizedDocument Normalize(UInkDocument document, UInkWriteOptions options)
+        {
             options.Warnings.Clear();
+            var normalized = UInkNormalizer.Build(document, options);
             options.Warnings.AddRange(normalized.Warnings);
+            return normalized;
+        }
 
+        private static void Encode(UInkNormalizedDocument normalized, Stream stream)
+        {
             var writer = new MsgPackWriter(stream);
 
             WriteHeader(writer, normalized.Header);
@@ -106,6 +161,30 @@ namespace InkUInk
             {
                 WriteCanvas(writer, layer.Canvas);
                 WriteBlocks(writer, layer.Blocks);
+            }
+        }
+
+        private static void Validate(UInkNormalizedDocument expected, UInkDocument actual)
+        {
+            if (actual.Status != UInkReadStatus.Ok || actual.Warnings.Count != 0 ||
+                actual.Header.Guid != expected.Header.Guid || actual.Header.Version != 11 ||
+                actual.Layers.Count != expected.Layers.Count)
+                throw new InvalidDataException("UInk 临时文件校验失败：" + string.Join("; ", actual.Warnings));
+
+            for (int i = 0; i < expected.Layers.Count; i++)
+            {
+                var before = expected.Layers[i];
+                var after = actual.Layers[i];
+                if (!string.Equals(before.Canvas.UniqueKey, after.Canvas.UniqueKey, StringComparison.OrdinalIgnoreCase) ||
+                    before.Blocks.Count != after.Blocks.Count)
+                    throw new InvalidDataException("UInk 临时文件中的画布或内容与保存快照不符");
+                for (int j = 0; j < before.Blocks.Count; j++)
+                {
+                    var left = before.Blocks[j];
+                    var right = after.Blocks[j];
+                    if (left.GetType() != right.GetType() || left.ContentId != right.ContentId || left.UndoId != right.UndoId)
+                        throw new InvalidDataException("UInk 临时文件中的内容与保存快照不符");
+                }
             }
         }
 

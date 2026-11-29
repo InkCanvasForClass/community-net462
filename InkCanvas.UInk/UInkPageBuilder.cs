@@ -46,14 +46,18 @@ namespace InkUInk
             if (orphans.Count > 0)
             {
                 doc.Warnings.Add($"有 {orphans.Count} 个 Canvas 引用了未注册的 Workspace，已作为临时页面显示");
-                BuildWorkspace(doc, orphans, null, new HashSet<UInkLayer>());
+                doc.HasUnknownContent = true;
+                var temporary = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var layer in orphans)
+                    if (temporary.Add(layer.Canvas.WorkspaceGuid ?? ""))
+                        BuildWorkspace(doc, orphans, layer.Canvas.WorkspaceGuid, handled);
             }
         }
 
         private static void BuildWorkspace(UInkDocument doc, List<UInkLayer> layers, string workspaceGuid, HashSet<UInkLayer> handled)
         {
             var groups = new List<PageGroup>();
-            var map = new Dictionary<string, PageGroup>(StringComparer.Ordinal);
+            var map = new Dictionary<string, PageGroup>(StringComparer.OrdinalIgnoreCase);
 
             for (int i = 0; i < layers.Count; i++)
             {
@@ -89,7 +93,7 @@ namespace InkUInk
 
             foreach (var group in groups)
             {
-                string deviceGuid = SelectDevice(doc, group, workspaceGuid);
+                string deviceGuid = SelectDevice(doc, group);
                 var pageLayers = new List<UInkLayer>();
                 foreach (var layer in group.Layers)
                 {
@@ -117,15 +121,20 @@ namespace InkUInk
         }
 
         /// <summary>FILE-9：优先第一个注册 Device；该 Device 上没有这一页时，按注册顺序取第一个有的。</summary>
-        private static string SelectDevice(UInkDocument doc, PageGroup group, string workspaceGuid)
+        private static string SelectDevice(UInkDocument doc, PageGroup group)
         {
-            if (doc.Devices.Count == 0) return null;
-
-            string first = doc.Devices[0].Guid;
             foreach (var layer in group.Layers)
             {
-                if (GuidEquals(layer.Canvas.DeviceGuid, first)) return first;
+                if (doc.Devices.Count == 0 ? string.IsNullOrEmpty(layer.Canvas.DeviceGuid) : doc.GetDevice(layer.Canvas.DeviceGuid) != null)
+                    continue;
+                doc.Warnings.Add($"页面 {group.PageGuid} 引用了未注册的 Device，使用临时显示区域");
+                doc.HasUnknownContent = true;
+                break;
             }
+
+            if (doc.Devices.Count == 0)
+                foreach (var layer in group.Layers)
+                    if (string.IsNullOrEmpty(layer.Canvas.DeviceGuid)) return null;
 
             foreach (var device in doc.Devices)
             {
@@ -135,7 +144,7 @@ namespace InkUInk
                 }
             }
 
-            return first;
+            return group.Layers[0].Canvas.DeviceGuid;
         }
 
         private static bool GuidEquals(string a, string b)

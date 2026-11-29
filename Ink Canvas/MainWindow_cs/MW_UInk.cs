@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Ink;
 using System.Windows.Media;
@@ -12,11 +13,12 @@ using InkUInk.Model;
 namespace Ink_Canvas
 {
     /// <summary>
-    /// UInk 1.1：导出当前场景的墨迹副本，或把文件中的单页导入到当前画布。
+    /// UInk 1.1：导出当前场景副本，或将文件导入画布和白板。
     /// </summary>
     public partial class MainWindow
     {
         public const string UInkFileExtension = ".uink";
+        private UInkBackground[] uinkPageBackgrounds = new UInkBackground[101];
 
         /// <summary>收集当前场景的全部页面（白板多页 / PPT 每页 / 单页批注）。</summary>
         private List<StrokeCollection> CollectUInkPages(out int currentPageIndex, out int workspaceType, out string workspaceName)
@@ -97,6 +99,9 @@ namespace Ink_Canvas
                 WorkspaceName = workspaceName,
                 CurrentPageIndex = currentPageIndex,
                 DpiScale = dpiScale,
+                Backgrounds = currentMode == 0
+                    ? (workspaceType == UInkWorkspaceType.Presentation ? null : new[] { uinkPageBackgrounds[0] })
+                    : new ArraySegment<UInkBackground>(uinkPageBackgrounds, 1, pages.Count).ToArray(),
                 ScreenWidth = (int)Math.Round(SystemParameters.PrimaryScreenWidth * dpiScale),
                 ScreenHeight = (int)Math.Round(SystemParameters.PrimaryScreenHeight * dpiScale)
             };
@@ -124,7 +129,7 @@ namespace Ink_Canvas
         }
 
         /// <summary>
-        /// 打开 .uink 文件。多页文件载入 currentPageIndex 指向的页（保留页不参与正常页序）。
+        /// 打开 .uink 文件。多页文件追加到白板并定位到初始页。
         /// </summary>
         public bool OpenUInkFile(string path)
         {
@@ -141,11 +146,8 @@ namespace Ink_Canvas
                 return false;
             }
 
-            var visiblePages = new List<UInkPage>();
-            foreach (var page in document.Pages)
-            {
-                if (!page.IsRetained) visiblePages.Add(page);   // CANVAS-11：保留页不放进正常页序
-            }
+            // 未绑定到演示文稿时，按普通页面打开，包括无法绑定的保留页。
+            var visiblePages = document.Pages;
 
             if (visiblePages.Count == 0)
             {
@@ -153,52 +155,115 @@ namespace Ink_Canvas
                 return false;
             }
 
-            var pageToImport = visiblePages[0];
-            var workspace = document.GetWorkspace(pageToImport.WorkspaceGuid);
-            if (workspace != null && workspace.CurrentPageIndex < (uint)visiblePages.Count)
+            var first = visiblePages[0];
+            var workspace = document.GetWorkspace(first.WorkspaceGuid);
+            int workspacePages = visiblePages.TakeWhile(page => string.Equals(page.WorkspaceGuid, first.WorkspaceGuid,
+                StringComparison.OrdinalIgnoreCase)).Count();
+            int initialPage = 0;
+            if (workspace != null)
             {
-                var requestedPage = visiblePages[(int)workspace.CurrentPageIndex];
-                if (string.Equals(requestedPage.WorkspaceGuid, workspace.Guid, StringComparison.OrdinalIgnoreCase))
-                    pageToImport = requestedPage;
+                if (workspace.CurrentPageIndex < (uint)workspacePages) initialPage = (int)workspace.CurrentPageIndex;
+                else document.Warnings.Add("UInk 的当前页索引无效，已显示第一页（HEXT-10）");
             }
 
-            var strokes = UInkStrokeConverter.ToStrokeCollection(pageToImport, out string warning,
-                VisualTreeHelper.GetDpi(inkCanvas).DpiScaleX);
-
-            var previousStrokes = new StrokeCollection(inkCanvas.Strokes);
-            if (previousStrokes.Count > 0 || strokes.Count > 0)
+            UInkResourceArchive resources = null;
+            var warnings = new HashSet<string>();
+            try { resources = UInkResourceArchive.Open(path + ".extra"); }
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
             {
-                var previousCommitType = _currentCommitType;
-                _currentCommitType = CommitReason.CodeInput;
-                try
+                warnings.Add("无法读取 UInk 资源包：" + ex.Message);
+            }
+            var histories = new List<TimeMachineHistory[]>(visiblePages.Count);
+            double dpi = VisualTreeHelper.GetDpi(inkCanvas).DpiScaleX;
+            using (resources)
+            {
+                foreach (var page in visiblePages)
                 {
-                    if (previousStrokes.Count == 0) inkCanvas.Strokes.Add(strokes);
-                    else if (strokes.Count == 0) inkCanvas.Strokes.Clear();
-                    else inkCanvas.Strokes.Replace(previousStrokes, strokes);
+                    var groups = new List<StrokeCollection>();
+                    UInkStrokeConverter.ToStrokeCollection(page, out string warning, dpi, resources, groups);
+                    if (warning != null) warnings.Add(warning);
+                    histories.Add(groups.Select(group => new TimeMachineHistory(group, TimeMachineHistoryType.UserInput, false)).ToArray());
                 }
-                finally
-                {
-                    _currentCommitType = previousCommitType;
-                }
-
-                // 使用已有的「旧笔迹 → 新笔迹」历史项，一次撤销整个导入。
-                timeMachine.CommitStrokeShapeHistory(previousStrokes, strokes);
-                MarkCurrentPageInkChanged();
             }
 
-            if (!string.IsNullOrEmpty(warning)) ShowNotification(warning);
+            if (visiblePages.Count > 1)
+            {
+                if (currentMode == 0)
+                {
+                    if (GridTransparencyFakeBackground.Background == Brushes.Transparent) BtnHideInkCanvas_Click(null, null);
+                    SwitchBackground(null, null);
+                }
+                AppendUInkPages(visiblePages, histories, initialPage);
+            }
+            else
+            {
+                ImportUInkPage(histories[0], visiblePages[0].PrimaryCanvas?.Background);
+            }
 
-            if (document.Pages.Count > 1)
-                ShowNotification(string.Format(MainWindowStrings.Main_UInk_ImportedSinglePage,
-                    document.Pages.IndexOf(pageToImport) + 1, document.Pages.Count));
-
-            if (document.Status != UInkReadStatus.Ok)
-                ShowNotification("文件不完整，已尽力恢复可读内容");
-
-            if (document.HasUnknownContent && document.Warnings.Count > 0)
-                LogHelper.WriteLogToFile("UInk 回退：" + string.Join("; ", document.Warnings), LogHelper.LogType.Warning);
+            if (document.Status != UInkReadStatus.Ok) warnings.Add("文件不完整，已尽力恢复可读内容");
+            if (visiblePages.Any(page => document.GetWorkspace(page.WorkspaceGuid)?.WorkspaceType == UInkWorkspaceType.Presentation))
+                warnings.Add("已显示 UInk 幻灯片墨迹，未绑定到 PowerPoint 放映");
+            if (warnings.Count > 0) ShowNotification(string.Join("；", warnings));
+            if (document.Warnings.Count > 0)
+                LogHelper.WriteLogToFile("UInk 读取：" + string.Join("; ", document.Warnings), LogHelper.LogType.Warning);
 
             return true;
+        }
+
+        private void ImportUInkPage(TimeMachineHistory[] history, UInkBackground background)
+        {
+            var previousStrokes = new StrokeCollection(inkCanvas.Strokes);
+            ClearStrokes(true);
+            if (history.Length == 0)
+            {
+                if (previousStrokes.Count > 0) timeMachine.CommitStrokeEraseHistory(previousStrokes);
+            }
+            for (int i = 0; i < history.Length; i++)
+            {
+                ApplyHistoryToCanvas(history[i]);
+                if (i == 0 && previousStrokes.Count > 0)
+                    timeMachine.CommitStrokeShapeHistory(previousStrokes, history[i].CurrentStroke);
+                else timeMachine.CommitStrokeUserInputHistory(history[i].CurrentStroke);
+            }
+            int pageIndex = GetCurrentFreezePageIndex();
+            uinkPageBackgrounds[pageIndex] = background;
+            ApplyUInkBackground(pageIndex);
+            MarkCurrentPageInkChanged();
+        }
+
+        private void AppendUInkPages(List<UInkPage> pages, List<TimeMachineHistory[]> histories, int initialPage)
+        {
+            bool reuseBlankPage = WhiteboardTotalCount == 1 && !IsCurrentPageFrozen && inkCanvas.Strokes.Count == 0 &&
+                inkCanvas.Children.Count == 0 && !timeMachine.CanUndo && !timeMachine.CanRedo &&
+                uinkPageBackgrounds[1] == null && pageLastUserInkMutationUtc[1] == DateTime.MinValue;
+            int start = reuseBlankPage ? 1 : WhiteboardTotalCount + 1;
+            int total = checked(start + pages.Count - 1);
+            EnsureWhiteboardPageCapacity(total);
+            VideoPresenter_BeforePageLeave();
+            PauseAllCanvasMediaPlayback();
+            SaveStrokes();
+            ClearStrokes(true);
+
+            for (int i = 0; i < pages.Count; i++)
+            {
+                int destination = start + i;
+                TimeMachineHistories[destination] = histories[i];
+                savedMultiTouchModeStates[destination] = savedMultiTouchModeStates[CurrentWhiteboardIndex];
+                uinkPageBackgrounds[destination] = pages[i].PrimaryCanvas?.Background;
+                frozenPages[destination] = false;
+                pageLastUserInkMutationUtc[destination] = DateTime.UtcNow;
+            }
+            WhiteboardTotalCount = total;
+            CurrentWhiteboardIndex = start + initialPage;
+            RestoreStrokes();
+            VideoPresenter_OnPageChanged();
+            UpdateIndexInfoDisplay();
+            RefreshBlackBoardSidePageListView();
+        }
+
+        private void ApplyUInkBackground(int pageIndex)
+        {
+            inkCanvas.Background = UInkStrokeConverter.BackgroundBrush(uinkPageBackgrounds[pageIndex]);
         }
     }
 }

@@ -19,8 +19,8 @@ namespace Ink_Canvas
 
         private static readonly TimeSpan DelayedFreezeDelay = TimeSpan.FromMinutes(3);
 
-        private readonly bool[] frozenPages = new bool[101];
-        private readonly DateTime[] pageLastUserInkMutationUtc = new DateTime[101];
+        private bool[] frozenPages = new bool[101];
+        private DateTime[] pageLastUserInkMutationUtc = new DateTime[101];
 
         private DispatcherTimer delayedFreezeTimer;
         private int? delayedFreezePageIndex;
@@ -34,8 +34,8 @@ namespace Ink_Canvas
         private int GetCurrentFreezePageIndex()
             => currentMode == 0 ? 0 : CurrentWhiteboardIndex;
 
-        private static bool IsValidFreezePageIndex(int pageIndex)
-            => pageIndex >= 0 && pageIndex <= 100;
+        private bool IsValidFreezePageIndex(int pageIndex)
+            => pageIndex >= 0 && pageIndex < frozenPages.Length;
 
         private bool IsPageFrozen(int pageIndex)
             => IsValidFreezePageIndex(pageIndex) && frozenPages[pageIndex];
