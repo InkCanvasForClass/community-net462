@@ -1,6 +1,12 @@
 using InkCanvasPPTAgent.Contracts;
+#if NETFRAMEWORK
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using PipePayload = Newtonsoft.Json.Linq.JToken;
+#else
+using System.Text.Json;
+using PipePayload = System.Text.Json.JsonElement;
+#endif
 using System;
 using System.Collections.Concurrent;
 using System.IO;
@@ -13,7 +19,14 @@ namespace InkCanvasLinkage.Core.Sources
     internal sealed class PPTAgentPipeClient : IDisposable
     {
         private readonly object _sendLock = new object();
-        private readonly ConcurrentDictionary<string, TaskCompletionSource<JToken>> _pendingRequests = new ConcurrentDictionary<string, TaskCompletionSource<JToken>>();
+#if !NETFRAMEWORK
+        private static readonly JsonSerializerOptions PayloadJsonOptions = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true
+        };
+#endif
+
+        private readonly ConcurrentDictionary<string, TaskCompletionSource<PipePayload>> _pendingRequests = new ConcurrentDictionary<string, TaskCompletionSource<PipePayload>>();
 
         private CancellationTokenSource _cts;
         private NamedPipeClientStream _pipe;
@@ -80,7 +93,11 @@ namespace InkCanvasLinkage.Core.Sources
         public T SendRequest<T>(string command, object data = null, int timeoutMilliseconds = PipeConstants.RequestTimeoutMilliseconds)
         {
             var requestId = Guid.NewGuid().ToString("N");
-            var tcs = new TaskCompletionSource<JToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+#if NET45
+            var tcs = new TaskCompletionSource<PipePayload>();
+#else
+            var tcs = new TaskCompletionSource<PipePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+#endif
             _pendingRequests[requestId] = tcs;
 
             var message = new PPTPipeMessage<object>
@@ -106,11 +123,7 @@ namespace InkCanvasLinkage.Core.Sources
                     return default;
                 }
 
-                var token = tcs.Task.Result;
-                if (token == null || token.Type == JTokenType.Null)
-                    return default;
-
-                return token.ToObject<T>();
+                return DeserializePayload<T>(tcs.Task.Result);
             }
             catch (Exception ex)
             {
@@ -131,7 +144,12 @@ namespace InkCanvasLinkage.Core.Sources
                 try
                 {
                     pipe = new NamedPipeClientStream(".", PipeConstants.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+#if NET45
+                    // The connection loop already runs on a worker thread.
+                    pipe.Connect(PipeConstants.ConnectTimeoutMilliseconds);
+#else
                     await pipe.ConnectAsync(PipeConstants.ConnectTimeoutMilliseconds, token).ConfigureAwait(false);
+#endif
 
                     lock (_sendLock)
                     {
@@ -195,11 +213,20 @@ namespace InkCanvasLinkage.Core.Sources
         {
             try
             {
+#if NETFRAMEWORK
                 var obj = JObject.Parse(json);
                 var type = obj.Value<string>(nameof(PPTPipeMessage<object>.Type));
                 var command = obj.Value<string>(nameof(PPTPipeMessage<object>.Cmd));
                 var requestId = obj.Value<string>(nameof(PPTPipeMessage<object>.RequestId));
                 var data = obj[nameof(PPTPipeMessage<object>.Data)];
+#else
+                var message = JsonSerializer.Deserialize<PPTPipeMessage<PipePayload>>(json)
+                    ?? throw new JsonException("Expected a PPT Agent pipe message object.");
+                var type = message.Type;
+                var command = message.Cmd;
+                var requestId = message.RequestId;
+                var data = message.Data;
+#endif
 
                 if ((type == PPTMessageTypes.Response || type == PPTMessageTypes.Error) && !string.IsNullOrEmpty(requestId))
                 {
@@ -207,8 +234,12 @@ namespace InkCanvasLinkage.Core.Sources
                     {
                         if (type == PPTMessageTypes.Error)
                         {
-                            var error = obj.Value<string>(nameof(PPTPipeMessage<object>.Error)) ?? "PPT Agent command failed.";
-                            tcs.TrySetException(new InvalidOperationException(error));
+#if NETFRAMEWORK
+                            var error = obj.Value<string>(nameof(PPTPipeMessage<object>.Error));
+#else
+                            var error = message.Error;
+#endif
+                            tcs.TrySetException(new InvalidOperationException(error ?? "PPT Agent command failed."));
                         }
                         else
                         {
@@ -220,7 +251,7 @@ namespace InkCanvasLinkage.Core.Sources
 
                 if (type == PPTMessageTypes.State)
                 {
-                    var state = data?.ToObject<PPTState>();
+                    var state = DeserializePayload<PPTState>(data);
                     if (state != null)
                         StateReceived?.Invoke(state);
                     return;
@@ -228,7 +259,7 @@ namespace InkCanvasLinkage.Core.Sources
 
                 if (type == PPTMessageTypes.Event)
                 {
-                    var state = data?.ToObject<PPTState>();
+                    var state = DeserializePayload<PPTState>(data);
                     EventReceived?.Invoke(command, state);
                 }
             }
@@ -236,6 +267,22 @@ namespace InkCanvasLinkage.Core.Sources
             {
                 LogHelper.WriteLogToFile($"解析 PPT Agent Pipe 消息失败: {ex}", LogHelper.LogType.Warning);
             }
+        }
+
+        private static T DeserializePayload<T>(PipePayload data)
+        {
+#if NETFRAMEWORK
+            return data == null || data.Type == JTokenType.Null ? default : data.ToObject<T>();
+#else
+            if (data.ValueKind == JsonValueKind.Undefined || data.ValueKind == JsonValueKind.Null)
+                return default;
+
+#if NET5_0
+            return JsonSerializer.Deserialize<T>(data.GetRawText(), PayloadJsonOptions);
+#else
+            return data.Deserialize<T>(PayloadJsonOptions);
+#endif
+#endif
         }
 
         private bool TrySendMessage<T>(PPTPipeMessage<T> message)
@@ -246,7 +293,11 @@ namespace InkCanvasLinkage.Core.Sources
                 if (pipe == null || !pipe.IsConnected)
                     return false;
 
+#if NETFRAMEWORK
                 var json = JsonConvert.SerializeObject(message);
+#else
+                var json = JsonSerializer.Serialize(message);
+#endif
                 lock (_sendLock)
                 {
                     if (pipe == null || !pipe.IsConnected)
