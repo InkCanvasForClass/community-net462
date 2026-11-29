@@ -5,8 +5,17 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>InkCanvasPPTAgent.Contracts</RootNamespace>
     <AssemblyName>InkCanvas.PPTAgent.Contracts</AssemblyName>
+    <Version>0.1.0</Version>
+    <Authors>InkCanvasForClass-net462 Devs</Authors>
+    <PackageDescription>Shared protocol types for the InkCanvas PowerPoint Agent and Linkage Core.</PackageDescription>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <LangVersion>10</LangVersion>
     <SignAssembly>true</SignAssembly>
     <AssemblyOriginatorKeyFile>../build/InkCanvas.snk</AssemblyOriginatorKeyFile>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Remove="Nerdbank.GitVersioning" />
+    <None Include="../LICENSE" Pack="true" PackagePath="" />
+  </ItemGroup>
 </Project>

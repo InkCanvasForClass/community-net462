@@ -1,0 +1,51 @@
+name: Publish InkCanvas.Linkage.Core to NuGet
+
+on: workflow_dispatch
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/17194-ep'
+    runs-on: windows-latest
+    # Require the repository owner's approval and disable administrator bypass in GitHub settings.
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pack PPT Agent contracts
+        run: dotnet pack InkCanvas.PPTAgent.Contracts/InkCanvas.PPTAgent.Contracts.csproj -c Release -o "$env:RUNNER_TEMP/nuget"
+
+      - name: Pack Linkage Core
+        run: dotnet pack InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj -c Release -o "$env:RUNNER_TEMP/nuget"
+
+      - name: Sign in to NuGet using OIDC
+        uses: NuGet/login@v1
+        id: login
+        with:
+          user: doudou0720
+
+      # shortcut: Duplicate pushes assume changed packages get a version bump; add a CI check to enforce it.
+      - name: Publish PPT Agent contracts
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: >-
+          dotnet nuget push (Resolve-Path "$env:RUNNER_TEMP/nuget/InkCanvas.PPTAgent.Contracts.*.nupkg").Path
+          --api-key "$env:NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Publish Linkage Core
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: >-
+          dotnet nuget push (Resolve-Path "$env:RUNNER_TEMP/nuget/InkCanvas.Linkage.Core.*.nupkg").Path
+          --api-key "$env:NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate

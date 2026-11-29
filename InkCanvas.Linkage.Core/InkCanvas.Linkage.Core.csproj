@@ -5,12 +5,19 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>10</LangVersion>
     <RootNamespace>InkCanvasLinkage.Core</RootNamespace>
+    <Version>0.1.0</Version>
+    <Authors>InkCanvasForClass-net462 Devs</Authors>
+    <PackageDescription>Wrapper for PowerPoint and WPS.</PackageDescription>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <SignAssembly>true</SignAssembly>
     <AssemblyOriginatorKeyFile>../build/InkCanvas.snk</AssemblyOriginatorKeyFile>
     <DefaultItemExcludes>$(DefaultItemExcludes);Sample/**</DefaultItemExcludes>
     <NoWarn>NU1701</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Remove="Nerdbank.GitVersioning" />
+    <None Include="../LICENSE" Pack="true" PackagePath="" />
     <PackageReference Include="Microsoft.Office.Interop.PowerPoint" Version="15.0.4420.1018" />
     <PackageReference Include="MicrosoftOfficeCore" Version="15.0.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'" />

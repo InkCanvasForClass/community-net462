@@ -49,7 +49,11 @@ InkCanvas.PPTAgent.Contracts/
 dotnet add "YourApp/YourApp.csproj" reference "InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj"
 ```
 
-如果手动引用 DLL，请选择与宿主兼容的 Core 产物目录，并一起部署该目录中的 `InkCanvas.Linkage.Core.dll` 和 `InkCanvas.PPTAgent.Contracts.dll`。各目标均依赖 PowerPoint/Office Interop，只有 .NET Framework 目标还依赖 `Newtonsoft.Json`。现代 .NET 目标使用运行时自带的 `System.Text.Json`。NuGet 包版本见 [库项目文件](InkCanvas.Linkage.Core.csproj)。
+如果手动引用 DLL，请选择与宿主兼容的 Core 产物目录，并一起部署该目录中的 `InkCanvas.Linkage.Core.dll` 和 `InkCanvas.PPTAgent.Contracts.dll`。各目标均依赖 PowerPoint/Office Interop，只有 .NET Framework 目标还依赖 `Newtonsoft.Json`。现代 .NET 目标使用运行时自带的 `System.Text.Json`。
+
+## NuGet 发布版本
+
+两个包分别在 [Core 项目](InkCanvas.Linkage.Core.csproj)和 [Contracts 项目](../InkCanvas.PPTAgent.Contracts/InkCanvas.PPTAgent.Contracts.csproj)的 `<Version>` 中维护版本，独立于主程序的 `version.json`。只给需要发布新版的包升版。Core 对 Contracts 的最低依赖版本自动取自 Contracts 项目；工作流先推 Contracts，再推 Core，已发布的版本会跳过。
 
 ## 选择联动模式
 
