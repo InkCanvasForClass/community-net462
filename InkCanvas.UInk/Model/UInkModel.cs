@@ -97,6 +97,8 @@ namespace InkUInk.Model
 
     public abstract class UInkBlock
     {
+        public UInkBlock Copy() => CopyForNormalization();
+
         internal virtual UInkBlock CopyForNormalization() => (UInkBlock)MemberwiseClone();
 
         public int TypeId { get; protected set; }
@@ -242,6 +244,8 @@ namespace InkUInk.Model
 
         public string Path { get; set; }
         public string MimeType { get; set; }
+        /// <summary>供文件保存使用的可选资源内容；不写入主文件。</summary>
+        public byte[] ResourceData { get; set; }
         public double? Width { get; set; }
         public double? Height { get; set; }
         public double[] Transform { get; set; }
@@ -414,6 +418,9 @@ namespace InkUInk.Model
         public long SafeAppendPosition { get; set; } = -1;
 
         public bool HasUnknownContent { get; set; }
+
+        internal string SourcePath { get; set; }
+        internal List<UInkLayer> Layers { get; } = new List<UInkLayer>();
 
         public UInkDevice GetDevice(string guid)
         {

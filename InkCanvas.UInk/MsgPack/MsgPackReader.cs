@@ -16,18 +16,25 @@ namespace InkUInk.MsgPack
         public MsgPackCorruptException(string message) : base(message) { }
     }
 
-    /// <summary>同一个 Map 重复出现已知键（TYPE-7）：包含该 Map 的整个块无效。</summary>
-    public sealed class MsgPackDuplicateKeyException : Exception
+    internal sealed class MsgPackMap : Dictionary<string, object>
     {
-        internal MsgPackDuplicateKeyException(object value, List<object> duplicateRootTypes)
-            : base("Map 中重复出现键")
-        {
-            Value = value;
-            DuplicateRootTypes = duplicateRootTypes;
-        }
+        internal MsgPackMap() : base(StringComparer.Ordinal) { }
 
-        internal object Value { get; }
-        internal IReadOnlyList<object> DuplicateRootTypes { get; }
+        internal Dictionary<string, List<object>> Duplicates { get; private set; }
+
+        internal void AddField(string key, object value)
+        {
+            if (!ContainsKey(key))
+            {
+                Add(key, value);
+                return;
+            }
+
+            Duplicates = Duplicates ?? new Dictionary<string, List<object>>(StringComparer.Ordinal);
+            if (!Duplicates.TryGetValue(key, out var values))
+                Duplicates.Add(key, values = new List<object>());
+            values.Add(value);
+        }
     }
 
     /// <summary>
@@ -43,15 +50,14 @@ namespace InkUInk.MsgPack
         private readonly byte[] _buffer;
         private readonly int _end;
         private int _position;
-        private bool _hasDuplicateKey;
-        private List<object> _duplicateRootTypes;
+        private static readonly object ExtensionValue = new object();
 
         public MsgPackReader(byte[] buffer) : this(buffer, 0, buffer == null ? 0 : buffer.Length) { }
 
         public MsgPackReader(byte[] buffer, int offset, int count)
         {
             if (buffer == null) throw new ArgumentNullException(nameof(buffer));
-            if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException(nameof(offset));
+            if (offset < 0 || count < 0 || offset > buffer.Length - count) throw new ArgumentOutOfRangeException(nameof(offset));
             _buffer = buffer;
             _position = offset;
             _end = offset + count;
@@ -68,14 +74,7 @@ namespace InkUInk.MsgPack
         }
 
         /// <summary>解码一个完整对象。截断抛 MsgPackTruncatedException，非法字节抛 MsgPackCorruptException。</summary>
-        public object ReadValue()
-        {
-            _hasDuplicateKey = false;
-            _duplicateRootTypes = null;
-            object value = ReadValue(0);
-            if (_hasDuplicateKey) throw new MsgPackDuplicateKeyException(value, _duplicateRootTypes);
-            return value;
-        }
+        public object ReadValue() => ReadValue(0);
 
         private object ReadValue(int depth)
         {
@@ -99,7 +98,10 @@ namespace InkUInk.MsgPack
                 case 0xC3: return true;
                 case 0xC4: return ReadBinary(ReadUInt8());
                 case 0xC5: return ReadBinary(ReadUInt16());
-                case 0xC6: return ReadBinary(checked((int)ReadUInt32()));
+                case 0xC6: return ReadBinary(ReadLength32());
+                case 0xC7: return SkipExtension(ReadUInt8());
+                case 0xC8: return SkipExtension(ReadUInt16());
+                case 0xC9: return SkipExtension(ReadLength32());
                 case 0xCA: return (double)ReadSingle();
                 case 0xCB: return ReadDouble();
                 case 0xCC: return (long)ReadUInt8();
@@ -114,15 +116,19 @@ namespace InkUInk.MsgPack
                 case 0xD1: return (long)(short)ReadUInt16();
                 case 0xD2: return (long)(int)ReadUInt32();
                 case 0xD3: return ReadInt64();
+                case 0xD4: return SkipExtension(1);
+                case 0xD5: return SkipExtension(2);
+                case 0xD6: return SkipExtension(4);
+                case 0xD7: return SkipExtension(8);
+                case 0xD8: return SkipExtension(16);
                 case 0xD9: return ReadString(ReadUInt8());
                 case 0xDA: return ReadString(ReadUInt16());
-                case 0xDB: return ReadString(checked((int)ReadUInt32()));
+                case 0xDB: return ReadString(ReadLength32());
                 case 0xDC: return ReadArray(ReadUInt16(), depth);
-                case 0xDD: return ReadArray(checked((int)ReadUInt32()), depth);
+                case 0xDD: return ReadArray(ReadLength32(), depth);
                 case 0xDE: return ReadMap(ReadUInt16(), depth);
-                case 0xDF: return ReadMap(checked((int)ReadUInt32()), depth);
+                case 0xDF: return ReadMap(ReadLength32(), depth);
                 default:
-                    // fixext / ext 系列（1.1 未使用）
                     throw new MsgPackCorruptException($"不支持的 MessagePack 类型字节 0x{code:X2}");
             }
         }
@@ -135,31 +141,34 @@ namespace InkUInk.MsgPack
             return list;
         }
 
-        private Dictionary<string, object> ReadMap(int count, int depth)
+        private MsgPackMap ReadMap(int count, int depth)
         {
             if (count < 0) throw new MsgPackCorruptException("Map 长度无效");
-            var map = new Dictionary<string, object>(StringComparer.Ordinal);
+            var map = new MsgPackMap();
 
             for (int i = 0; i < count; i++)
             {
-                object keyValue = ReadValue(depth + 1);
-                string key = keyValue as string;
-                if (key == null) throw new MsgPackCorruptException("Map 的键不是字符串");
-
+                var key = ReadValue(depth + 1) as string;
                 object value = ReadValue(depth + 1);
-                if (map.ContainsKey(key))
-                {
-                    _hasDuplicateKey = true;
-                    if (depth == 0 && key == "type")
-                    {
-                        if (_duplicateRootTypes == null) _duplicateRootTypes = new List<object>();
-                        _duplicateRootTypes.Add(value);
-                    }
-                }
-                else map[key] = value;
+                if (key != null) map.AddField(key, value);
             }
 
             return map;
+        }
+
+        private int ReadLength32()
+        {
+            uint count = ReadUInt32();
+            if (count > (uint)(_end - _position)) throw new MsgPackTruncatedException("字节不足");
+            return (int)count;
+        }
+
+        private object SkipExtension(int count)
+        {
+            ReadByte(); // 扩展类型编号
+            if (count > _end - _position) throw new MsgPackTruncatedException("字节不足");
+            _position += count;
+            return ExtensionValue;
         }
 
         private byte ReadByte()

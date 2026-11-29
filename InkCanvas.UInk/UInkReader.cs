@@ -30,7 +30,10 @@ namespace InkUInk
 
         public static UInkDocument ReadFile(string path)
         {
-            return Read(File.ReadAllBytes(path));
+            string fullPath = Path.GetFullPath(path);
+            var document = Read(File.ReadAllBytes(fullPath));
+            document.SourcePath = fullPath;
+            return document;
         }
 
         public static UInkDocument Read(byte[] bytes)
@@ -60,7 +63,7 @@ namespace InkUInk
             }
 
             var layers = new List<UInkLayer>();
-            var layerMap = new Dictionary<string, UInkLayer>(StringComparer.Ordinal);
+            var layerMap = new Dictionary<string, UInkLayer>(StringComparer.OrdinalIgnoreCase);
             UInkLayer current = null;
 
             for (; index < objects.Count; index++)
@@ -147,6 +150,8 @@ namespace InkUInk
                 }
             }
 
+            foreach (var layer in layers) RemoveInvalidClears(layer.Blocks, doc);
+            doc.Layers.AddRange(layers);
             UInkPageBuilder.Build(doc, layers);
             return doc;
         }
@@ -162,7 +167,16 @@ namespace InkUInk
                 try
                 {
                     object value = reader.ReadValue();
-                    objects.Add(new ParsedObject { Value = value, Start = start, End = reader.Position });
+                    var parsed = new ParsedObject { Value = value, Start = start, End = reader.Position };
+                    if (UInkBlockKeys.HasDuplicateKnownKey(value, out bool isCanvas))
+                    {
+                        doc.Warnings.Add($"对象 @{start} 重复出现键，已跳过该块");
+                        doc.HasUnknownContent = true;
+                        parsed.Value = null;
+                        parsed.Invalid = true;
+                        parsed.IsCanvas = isCanvas;
+                    }
+                    objects.Add(parsed);
                 }
                 catch (MsgPackTruncatedException)
                 {
@@ -177,24 +191,6 @@ namespace InkUInk
                     doc.Status = UInkReadStatus.CorruptMiddle;
                     doc.Warnings.Add("文件中间存在无法解码的字节，已停止读取：" + ex.Message);
                     break;
-                }
-                catch (MsgPackDuplicateKeyException ex)
-                {
-                    var map = ex.Value as IDictionary<string, object>;
-                    bool isCanvas = map != null && UInkValues.Int32(map, "type") == UInkTypeId.Canvas;
-                    if (!isCanvas && ex.DuplicateRootTypes != null)
-                    {
-                        foreach (var value in ex.DuplicateRootTypes)
-                        {
-                            if (!UInkValues.TryGetLong(value, out long type) || type != UInkTypeId.Canvas) continue;
-                            isCanvas = true;
-                            break;
-                        }
-                    }
-
-                    doc.Warnings.Add($"对象 @{start} 重复出现键，已跳过该块");
-                    doc.HasUnknownContent = true;
-                    objects.Add(new ParsedObject { Invalid = true, IsCanvas = isCanvas, Start = start, End = reader.Position });
                 }
             }
 
@@ -393,18 +389,22 @@ namespace InkUInk
                 PageIndex = UInkValues.UInt32(map, "pageIndex") ?? 0,
                 PageNumber = UInkValues.UInt32(map, "pageNumber") ?? 0,
                 LayerIndex = UInkValues.UInt32(map, "layerIndex") ?? 0,
-                LayerNumber = UInkValues.UInt32(map, "layerNumber") ?? 0,
-                PageState = UInkValues.Int32(map, "pageState") ?? 0,
-                PageKind = UInkValues.Int32(map, "pageKind") ?? 0,
-                Binding = UInkValues.Int32(map, "binding") ?? 0,
-                SlideId = UInkValues.Int32(map, "slideId")
+                LayerNumber = UInkValues.UInt32(map, "layerNumber") ?? 0
             };
 
             // CANVAS-8：页面元数据只写在第 0 层，其他图层上的这些字段忽略。
             if (canvas.LayerIndex != 0)
             {
+                if (map.ContainsKey("viewport") || map.ContainsKey("background") || map.ContainsKey("pageState") ||
+                    map.ContainsKey("pageKind") || map.ContainsKey("binding") || map.ContainsKey("slideId"))
+                    doc.Warnings.Add($"Canvas @{index} 不在第 0 层，已忽略页面元数据（CANVAS-8）");
                 return canvas;
             }
+
+            canvas.PageState = UInkValues.Int32(map, "pageState") ?? 0;
+            canvas.PageKind = UInkValues.Int32(map, "pageKind") ?? 0;
+            canvas.Binding = UInkValues.Int32(map, "binding") ?? 0;
+            canvas.SlideId = UInkValues.Int32(map, "slideId");
 
             var viewport = UInkValues.Map(map, "viewport");
             if (viewport != null)
@@ -740,6 +740,7 @@ namespace InkUInk
                 return null;
             }
 
+            double startTime = UInkValues.Double(map, "startTime") ?? 0;
             var media = new UInkMedia
             {
                 ContentId = contentId.Value,
@@ -756,7 +757,7 @@ namespace InkUInk
                 Autoplay = UInkValues.Bool(map, "autoplay") ?? false,
                 Loop = UInkValues.Bool(map, "loop") ?? false,
                 Volume = UInkValues.ClampOpacity(UInkValues.FiniteDouble(map, "volume")) ?? 1.0,
-                StartTime = UInkValues.FiniteDouble(map, "startTime") ?? 0,
+                StartTime = startTime > 0 && !double.IsInfinity(startTime) ? startTime : 0,
                 PlaybackRate = UInkValues.FiniteDouble(map, "playbackRate") ?? 1.0
             };
 
@@ -774,6 +775,8 @@ namespace InkUInk
             bool visual = mimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
                           || mimeType.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
                           || string.Equals(mimeType, "application/pdf", StringComparison.OrdinalIgnoreCase);
+            if (visual && media.Transform == null && map.ContainsKey("transform"))
+                doc.Warnings.Add("Media 的变换无效，已使用单位矩阵（MEDIA-2）");
 
             if (visual && (!media.Width.HasValue || !media.Height.HasValue ||
                             media.Width.Value <= 0 || media.Height.Value <= 0))
@@ -798,6 +801,23 @@ namespace InkUInk
             }
 
             return new UInkClear { ContentId = contentId.Value, UndoId = undoId.Value };
+        }
+
+        private static void RemoveInvalidClears(List<UInkBlock> blocks, UInkDocument doc)
+        {
+            uint? nextUndoId = null;
+            for (int i = blocks.Count - 1; i >= 0; i--)
+            {
+                var block = blocks[i];
+                uint? previousUndoId = i > 0 ? blocks[i - 1].UndoId : (uint?)null;
+                if (block is UInkClear && (block.UndoId == previousUndoId || block.UndoId == nextUndoId))
+                {
+                    doc.Warnings.Add("跳过与相邻内容共用 undoId 的 Clear（CLEAR-12）");
+                    doc.HasUnknownContent = true;
+                    blocks.RemoveAt(i);
+                }
+                nextUndoId = block.UndoId;
+            }
         }
 
         private static UInkColor ParseColor(IDictionary<string, object> map)

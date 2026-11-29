@@ -65,8 +65,6 @@ namespace InkUInk
                         result.Warnings.Add($"导出到 {options.TargetLevel} 级：已丢弃 {removed} 个非首个 Device 的 Canvas（COMPAT 兼容导出）");
                 }
 
-                entries = MergeLayers(entries);
-
                 // COMPAT-5：注册表也一并收窄，避免留下没有任何 Canvas 的 Device。
                 if (devices.Count > 1)
                 {
@@ -85,14 +83,8 @@ namespace InkUInk
             // ---- 4. 隐式单例与显式注册表的一致性（HEXT-5）----
             EnsureRegistryConsistency(entries, workspaces, devices, result.Warnings);
 
-            // ---- 5. 内容块规范化（含等级过滤）----
-            foreach (var entry in entries)
-            {
-                entry.Blocks = NormalizeBlocks(entry.Blocks, options, result.Warnings);
-            }
-
-            // ---- 6. 紧凑化：Canvas 唯一键去重，后者整体替代前者（CANVAS-5 / SAVE-2）----
-            var byKey = new Dictionary<string, Entry>(StringComparer.Ordinal);
+            // ---- 5. 紧凑化：Canvas 唯一键去重，后者整体替代前者（CANVAS-5 / SAVE-2）----
+            var byKey = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
             var keyOrder = new List<string>();
 
             foreach (var entry in entries)
@@ -104,6 +96,17 @@ namespace InkUInk
 
             var compact = new List<Entry>(keyOrder.Count);
             foreach (var key in keyOrder) compact.Add(byKey[key]);
+
+            // ---- 6. 先执行每个 Canvas 的回退，再合并图层；Clear 不跨图层生效。----
+            var shapeObjectIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in compact)
+            {
+                entry.Blocks = NormalizeBlocks(entry.Blocks, options, result.Warnings, shapeObjectIds);
+                var background = entry.Canvas.Background;
+                if (options.TargetLevel < UInkTargetLevel.Full && background?.Color != null)
+                    entry.Canvas.Background = new UInkBackground { Color = FallbackColor(background.Color), Pattern = background.Pattern };
+            }
+            if (options.TargetLevel < UInkTargetLevel.Full) compact = MergeLayers(compact);
 
             // ---- 7. 页面身份：pageGuid 唯一、pageIndex / layerIndex 连续（CANVAS-1/3/4）----
             NormalizePageIdentity(compact, result.Warnings);
@@ -352,7 +355,7 @@ namespace InkUInk
         private static List<Entry> MergeLayers(List<Entry> entries)
         {
             var order = new List<string>();
-            var map = new Dictionary<string, Entry>(StringComparer.Ordinal);
+            var map = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
 
             var sorted = new List<Entry>(entries);
             sorted.Sort(delegate (Entry a, Entry b)
@@ -378,7 +381,14 @@ namespace InkUInk
                     order.Add(key);
                 }
 
-                target.Blocks.AddRange(entry.Blocks);
+                int count = target.Blocks.Count;
+                uint undoOffset = count == 0 ? 0 : target.Blocks[count - 1].UndoId + 1;
+                foreach (var block in entry.Blocks)
+                {
+                    block.ContentId += (uint)count;
+                    block.UndoId += undoOffset;
+                    target.Blocks.Add(block);
+                }
             }
 
             var result = new List<Entry>(order.Count);
@@ -396,7 +406,8 @@ namespace InkUInk
         // 内容块
         // ------------------------------------------------------------------
 
-        private static List<UInkBlock> NormalizeBlocks(List<UInkBlock> source, UInkWriteOptions options, List<string> warnings)
+        private static List<UInkBlock> NormalizeBlocks(List<UInkBlock> source, UInkWriteOptions options, List<string> warnings,
+            HashSet<string> shapeObjectIds)
         {
             bool dropBeforeClear = options.DropContentBeforeLastClear || options.TargetLevel < UInkTargetLevel.Inkeys;
             bool skipMedia = options.SkipMedia || options.TargetLevel < UInkTargetLevel.Standard;
@@ -410,13 +421,32 @@ namespace InkUInk
                 }
             }
 
+            bool dropFullFeatures = options.TargetLevel < UInkTargetLevel.Full;
+            int latestStart = source.Count;
+            if (dropFullFeatures)
+            {
+                while (latestStart > start)
+                {
+                    var block = source[latestStart - 1];
+                    if (block != null && !(block is UInkMedia) && !RenderOnlyWhenLatest(block)) break;
+                    latestStart--;
+                }
+            }
+
             var blocks = new List<UInkBlock>(source.Count);
             for (int i = start; i < source.Count; i++)
             {
-                if (source[i] != null) blocks.Add(source[i].CopyForNormalization());
+                var block = source[i];
+                if (block == null) continue;
+                if (block is UInkMedia media && (skipMedia || (dropFullFeatures &&
+                    !(media.MimeType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ?? false)))) continue;
+                if (dropFullFeatures && i < latestStart && RenderOnlyWhenLatest(block) &&
+                    !(block is UInkInk ink && ink.InkType == UInkInkType.Erase)) continue;
+                var copy = block.CopyForNormalization();
+                if (NormalizeBlock(copy, options, warnings)) blocks.Add(copy);
             }
 
-            NormalizeShapeObjects(blocks, warnings);
+            if (options.TargetLevel >= UInkTargetLevel.Standard) NormalizeShapeObjects(blocks, warnings, shapeObjectIds);
 
             var output = new List<UInkBlock>(blocks.Count);
 
@@ -429,10 +459,7 @@ namespace InkUInk
 
             foreach (var block in blocks)
             {
-                if (skipMedia && block is UInkMedia) continue;
-
                 uint sourceUndo = block.UndoId;
-                if (!NormalizeBlock(block, options, warnings)) continue;
 
                 // CLEAR-11：空 Canvas 上的 Clear、紧跟 Clear 的 Clear 都不产生效果。
                 if (block is UInkClear && (output.Count == 0 || previousWasClear)) continue;
@@ -487,6 +514,11 @@ namespace InkUInk
             return shape.Object.RefId ?? shape.Object.Id;
         }
 
+        private static bool RenderOnlyWhenLatest(UInkBlock block) =>
+            (block is UInkInk ink && ink.RenderOnlyWhenLatest) || (block is UInkShape shape && shape.RenderOnlyWhenLatest);
+
+        private static UInkColor FallbackColor(UInkColor color) => color == null ? null : new UInkColor(color.EffectiveFallback);
+
         /// <summary>返回 false 表示该块无法合法写出，必须跳过。</summary>
         private static bool NormalizeBlock(UInkBlock block, UInkWriteOptions options, List<string> warnings)
         {
@@ -507,10 +539,16 @@ namespace InkUInk
             // INK-19：没有点的 Ink 跳过。
             if (ink.Points.Count == 0) return false;
 
-            // INK-11：Erase Ink 属于 Inkeys 附加级；本库不做几何烘焙，导出到更低等级时保留并提示。
+            // INK-11：没有烘焙的擦除轨迹不能作为低等级的兼容副本写出。
             if (ink.InkType == UInkInkType.Erase && options.TargetLevel < UInkTargetLevel.Inkeys)
+                throw new System.IO.InvalidDataException("兼容导出前必须烘焙 Erase Ink，否则已擦除的笔迹会重新出现（INK-11）");
+
+            bool dropFullFeatures = options.TargetLevel < UInkTargetLevel.Full;
+            if (dropFullFeatures)
             {
-                warnings.Add("导出目标不含 Inkeys 附加级，但文档中有 Erase Ink；本库不做几何烘焙，需由调用方传入已擦除的笔迹（COMPAT-5）");
+                ink.Color = FallbackColor(ink.Color);
+                ink.RenderOnlyWhenLatest = false;
+                if (ink.InkType == UInkInkType.AdvancedHighlighter) ink.InkType = UInkInkType.Highlighter;
             }
 
             ink.Opacity = Clamp01(ink.Opacity);
@@ -530,7 +568,7 @@ namespace InkUInk
                 // INK-12：点级颜色与透明度必须成对。
                 bool hasColor = point.Color != null;
                 bool hasOpacity = point.Opacity.HasValue;
-                if (hasColor != hasOpacity)
+                if (dropFullFeatures || hasColor != hasOpacity)
                 {
                     point.Color = null;
                     point.Opacity = null;
@@ -626,6 +664,19 @@ namespace InkUInk
                 shape.Fill.Opacity = Clamp01(shape.Fill.Opacity);
             }
 
+            if (options.TargetLevel < UInkTargetLevel.Full)
+            {
+                shape.RenderOnlyWhenLatest = false;
+                if (shape.Stroke != null) shape.Stroke.Color = FallbackColor(shape.Stroke.Color);
+                if (shape.Fill != null) shape.Fill.Color = FallbackColor(shape.Fill.Color);
+                if (options.TargetLevel < UInkTargetLevel.Standard) shape.Object = null;
+                else if (shape.Object != null)
+                {
+                    shape.Object.Preset = null;
+                    shape.Object.Transform = null;
+                }
+            }
+
             // SHAPE-4：至少要有描边或填充。
             if (shape.Stroke == null && shape.Fill == null) return false;
 
@@ -682,6 +733,11 @@ namespace InkUInk
             }
 
             if (stroke.LineCap < 0 || (stroke.LineCap > 2 && stroke.LineCap < 128)) stroke.LineCap = 0;
+            if (stroke.LineCap != 0 && stroke.LineCap != 1 && stroke.DashArray != null)
+            {
+                for (int i = 0; i < stroke.DashArray.Length; i += 2)
+                    if ((float)stroke.DashArray[i] == 0f) { stroke.LineCap = 0; break; }
+            }
             if (stroke.LineJoin < 0 || (stroke.LineJoin > 2 && stroke.LineJoin < 128)) stroke.LineJoin = 0;
         }
 
@@ -689,6 +745,7 @@ namespace InkUInk
         {
             // MEDIA-13：缺少 path / mimeType 的 Media 跳过。
             if (string.IsNullOrEmpty(media.Path) || string.IsNullOrEmpty(media.MimeType)) return false;
+            media.Path = UInkResourceArchive.NormalizePath(media.Path) ?? throw new System.IO.InvalidDataException("无效的 UInk 资源路径");
 
             if (IsVisualMime(media.MimeType))
             {
@@ -722,9 +779,8 @@ namespace InkUInk
         }
 
         /// <summary>SHAPE-11 / SHAPE-14：整理图形对象层，无法组成完整组的部件退化为独立 Shape。</summary>
-        private static void NormalizeShapeObjects(List<UInkBlock> blocks, List<string> warnings)
+        private static void NormalizeShapeObjects(List<UInkBlock> blocks, List<string> warnings, HashSet<string> objectIds)
         {
-            var ownerIndex = new Dictionary<string, int>(StringComparer.Ordinal);
             var claimed = new HashSet<int>();
 
             int i = 0;
@@ -734,19 +790,18 @@ namespace InkUInk
                 if (shape == null || shape.Object == null || shape.Object.RefId != null) { i++; continue; }
 
                 var obj = shape.Object;
+                string originalId = obj.Id;
 
                 // SHAPE-11：id 必须是 UUID 且在文件内唯一。
-                if (!UInkValues.IsUuid(obj.Id) || ownerIndex.ContainsKey(obj.Id))
-                {
-                    obj.Id = NewGuid();
-                }
+                if (!UInkValues.IsUuid(originalId) || !objectIds.Add(originalId))
+                    do { obj.Id = NewGuid(); } while (!objectIds.Add(obj.Id));
 
                 int start = i;
                 int end = i + 1;
                 while (end < blocks.Count)
                 {
                     var next = blocks[end] as UInkShape;
-                    if (next == null || next.Object == null || !GuidEquals(next.Object.RefId, obj.Id)) break;
+                    if (next?.Object?.RefId == null || !GuidEquals(next.Object.RefId, originalId)) break;
                     end++;
                 }
 
@@ -765,12 +820,10 @@ namespace InkUInk
                 if (obj.Revision == 0) obj.Revision = 1;
                 if (obj.Transform != null && (obj.Transform.Length != 6 || !AllFinite(obj.Transform))) obj.Transform = null;
 
-                ownerIndex[obj.Id] = start;
-                claimed.Add(start);
-
                 for (int k = start + 1; k < end; k++)
                 {
                     var part = (UInkShape)blocks[k];
+                    part.Object.RefId = obj.Id;
                     part.Object.PartIndex = (uint)(k - start);
                     claimed.Add(k);
                 }
@@ -918,7 +971,6 @@ namespace InkUInk
                     uint index = pageIndex[entry.Canvas.PageGuid];
                     if (entry.Canvas.PageIndex != index) renumbered++;
                     entry.Canvas.PageIndex = index;
-                    if (entry.Canvas.PageNumber == 0) entry.Canvas.PageNumber = index + 1;
                 }
 
                 // 每个 (Device, pageGuid) 下 layerIndex 从 0 连续（CANVAS-4）。
@@ -936,7 +988,6 @@ namespace InkUInk
                     uint next;
                     if (!perPage.TryGetValue(layerKey, out next)) next = 0;
                     entry.Canvas.LayerIndex = next;
-                    entry.Canvas.LayerNumber = next;
                     perPage[layerKey] = next + 1;
                 }
             }
@@ -990,11 +1041,11 @@ namespace InkUInk
             var header = new UInkHeader
             {
                 // HDR-3：另存为新的逻辑文件时生成新 GUID；非法值必须换掉，否则整份文件会被拒绝。
-                Guid = UInkValues.IsUuid(source.Guid) ? source.Guid : NewGuid(),
-                Version = options.Version,
+                Guid = !options.IsCompatibilityCopy && UInkValues.IsUuid(source.Guid) ? source.Guid : NewGuid(),
+                Version = 11,
                 DeviceNum = (uint)Math.Max(1, devices.Count),
                 WorkspaceNum = (uint)Math.Max(1, workspaces.Count),
-                Time = source.Time > 0 ? source.Time : (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                Time = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             };
 
             var pages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

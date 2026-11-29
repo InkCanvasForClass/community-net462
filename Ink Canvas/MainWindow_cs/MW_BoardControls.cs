@@ -51,6 +51,17 @@ namespace Ink_Canvas
         /// </summary>
         private bool[] savedMultiTouchModeStates = new bool[101];
 
+        private void EnsureWhiteboardPageCapacity(int pageCount)
+        {
+            if (pageCount < TimeMachineHistories.Length) return;
+            int length = checked(pageCount + 1);
+            Array.Resize(ref TimeMachineHistories, length);
+            Array.Resize(ref savedMultiTouchModeStates, length);
+            Array.Resize(ref frozenPages, length);
+            Array.Resize(ref pageLastUserInkMutationUtc, length);
+            Array.Resize(ref uinkPageBackgrounds, length);
+        }
+
         /// <summary>
         /// 将当前画布上的所有未保存的图片/媒体和墨迹提交到时间机器历史并将导出结果保存为指定页的快照。
         /// </summary>
@@ -219,6 +230,7 @@ namespace Ink_Canvas
                 }
 
                 var targetIndex = isBackupMain ? 0 : CurrentWhiteboardIndex;
+                ApplyUInkBackground(targetIndex);
 
                 // 先清空当前画布的墨迹
                 inkCanvas.Strokes.Clear();
@@ -593,11 +605,13 @@ namespace Ink_Canvas
                     savedMultiTouchModeStates[i] = savedMultiTouchModeStates[i - 1];
                     frozenPages[i] = frozenPages[i - 1];
                     pageLastUserInkMutationUtc[i] = pageLastUserInkMutationUtc[i - 1];
+                    uinkPageBackgrounds[i] = uinkPageBackgrounds[i - 1];
                 }
             }
 
             // 确保新页面的历史记录为空
             TimeMachineHistories[CurrentWhiteboardIndex] = null;
+            uinkPageBackgrounds[CurrentWhiteboardIndex] = null;
             frozenPages[CurrentWhiteboardIndex] = false;
             pageLastUserInkMutationUtc[CurrentWhiteboardIndex] = DateTime.MinValue;
 
@@ -663,6 +677,7 @@ namespace Ink_Canvas
                         savedMultiTouchModeStates[i] = savedMultiTouchModeStates[i + 1];
                         frozenPages[i] = frozenPages[i + 1];
                         pageLastUserInkMutationUtc[i] = pageLastUserInkMutationUtc[i + 1];
+                        uinkPageBackgrounds[i] = uinkPageBackgrounds[i + 1];
                     }
                 }
                 else
@@ -682,6 +697,7 @@ namespace Ink_Canvas
                     savedMultiTouchModeStates[i] = savedMultiTouchModeStates[i + 1];
                     frozenPages[i] = frozenPages[i + 1];
                     pageLastUserInkMutationUtc[i] = pageLastUserInkMutationUtc[i + 1];
+                    uinkPageBackgrounds[i] = uinkPageBackgrounds[i + 1];
                 }
                 TimeMachineHistories[WhiteboardTotalCount] = null;
                 WhiteboardTotalCount--;
@@ -695,6 +711,7 @@ namespace Ink_Canvas
                     savedMultiTouchModeStates[i] = savedMultiTouchModeStates[i + 1];
                     frozenPages[i] = frozenPages[i + 1];
                     pageLastUserInkMutationUtc[i] = pageLastUserInkMutationUtc[i + 1];
+                    uinkPageBackgrounds[i] = uinkPageBackgrounds[i + 1];
                 }
                 TimeMachineHistories[WhiteboardTotalCount] = null;
                 WhiteboardTotalCount--;
@@ -702,6 +719,7 @@ namespace Ink_Canvas
 
             frozenPages[WhiteboardTotalCount + 1] = false;
             pageLastUserInkMutationUtc[WhiteboardTotalCount + 1] = DateTime.MinValue;
+            uinkPageBackgrounds[WhiteboardTotalCount + 1] = null;
 
             UpdateIndexInfoDisplay();
             if (WhiteboardTotalCount < 99) BtnWhiteBoardAdd.IsEnabled = true;

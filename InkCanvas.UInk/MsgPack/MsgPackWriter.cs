@@ -68,6 +68,8 @@ namespace InkUInk.MsgPack
 
         public void WriteFloat32(float value)
         {
+            if (float.IsNaN(value) || float.IsInfinity(value))
+                throw new InvalidDataException("无法将 UInk 数值写为有限的 float32");
             _stream.WriteByte(0xCA);
             WriteBigEndian(BitConverter.GetBytes(value), 4);
         }
