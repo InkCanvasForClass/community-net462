@@ -125,8 +125,9 @@ namespace Ink_Canvas.Helpers
                 }
             }
 
-            var dialog = new ContentDialog
+            var dialog = new SecurityPromptDialog
             {
+                Owner = owner,
                 Title = title,
                 PrimaryButtonText = CommonStrings.Common_OK,
                 SecondaryButtonText = CommonStrings.Common_Cancel
@@ -199,7 +200,7 @@ namespace Ink_Canvas.Helpers
 
                 var result = await dialog.ShowAsync();
                 if (usbVerified) return true;
-                if (result != ContentDialogResult.Primary) return false;
+                if (result != SecurityPromptDialogResult.Primary) return false;
 
                 return VerifyPassword(settings, passwordBox.Password);
             }
@@ -241,8 +242,9 @@ namespace Ink_Canvas.Helpers
                 }
             }
 
-            var dialog = new ContentDialog
+            var dialog = new SecurityPromptDialog
             {
+                Owner = owner,
                 Title = title,
                 PrimaryButtonText = CommonStrings.Common_OK,
                 SecondaryButtonText = CommonStrings.Common_Cancel
@@ -331,7 +333,7 @@ namespace Ink_Canvas.Helpers
 
                 var result = await dialog.ShowAsync();
                 if (usbVerified) return true;
-                if (result != ContentDialogResult.Primary) return false;
+                if (result != SecurityPromptDialogResult.Primary) return false;
 
                 string input = inputBox.Password ?? "";
                 if (!totpOnlyMode && hasPassword && VerifyPassword(settings, input)) return true;
@@ -359,8 +361,9 @@ namespace Ink_Canvas.Helpers
         /// <returns>用户输入的新密码；如果用户取消或输入无效（长度不足或两次不匹配），则返回 <c>null</c>。</returns>
         public static async Task<string> PromptSetNewPasswordAsync(Window owner)
         {
-            var dialog = new ContentDialog
+            var dialog = new SecurityPromptDialog
             {
+                Owner = owner,
                 Title = MainWindowStrings.Main_Security_SetPasswordTitle,
                 PrimaryButtonText = CommonStrings.Common_OK,
                 SecondaryButtonText = CommonStrings.Common_Cancel
@@ -412,7 +415,7 @@ namespace Ink_Canvas.Helpers
                 };
 
                 var result = await dialog.ShowAsync();
-                if (result != ContentDialogResult.Primary) return null;
+                if (result != SecurityPromptDialogResult.Primary) return null;
 
                 var pwd = newPwdBox.Password ?? "";
                 var confirm = confirmPwdBox.Password ?? "";
@@ -453,8 +456,9 @@ namespace Ink_Canvas.Helpers
                 return await PromptSetNewPasswordAsync(owner);
             }
 
-            var dialog = new ContentDialog
+            var dialog = new SecurityPromptDialog
             {
+                Owner = owner,
                 Title = MainWindowStrings.Main_Security_ChangePasswordTitle,
                 PrimaryButtonText = CommonStrings.Common_OK,
                 SecondaryButtonText = CommonStrings.Common_Cancel
@@ -505,7 +509,7 @@ namespace Ink_Canvas.Helpers
                 };
 
                 var result = await dialog.ShowAsync();
-                if (result != ContentDialogResult.Primary) return null;
+                if (result != SecurityPromptDialogResult.Primary) return null;
 
                 var current = currentBox.Password ?? "";
                 var newPwd = newPwdBox.Password ?? "";

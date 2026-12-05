@@ -1,8 +1,5 @@
 using Ink_Canvas.Helpers;
 using Ink_Canvas.Ink;
-#if ICC_NATIVE_WET_INK
-using Ink_Canvas.Ink.Native;
-#endif
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -19,12 +16,8 @@ namespace Ink_Canvas
     {
         private readonly Dictionary<int, PalmEraserContactTracker> _palmContacts = new();
         private readonly HashSet<int> _palmSuppressedTouches = new();
-        private readonly HashSet<uint> _palmSuppressedPointers = new();
         private PalmEraserContactTracker _palmContact;
         private TouchDevice _palmTouchDevice;
-#if ICC_NATIVE_WET_INK
-        private uint? _palmNativePointer;
-#endif
         private bool _changingPalmMode;
         private bool _palmPreviousManipulation;
         private bool _palmPreviousStrokeEraser;
@@ -38,11 +31,13 @@ namespace Ink_Canvas
         private InkCanvasEditingMode? _palmGroupSavedMode;
         private bool _palmGroupSavedManipulation;
         private string _palmGroupSource;
+        private bool _palmGroupErasing;
 
         private InkCanvasEditingMode GetPalmLogicalEditingMode()
         {
             var mode = inkCanvas?.EditingMode ?? InkCanvasEditingMode.None;
             if (mode != InkCanvasEditingMode.None) return mode;
+            if (_canvasGestureOwnsTouchInput && _canvasGestureSavedMode.HasValue) return _canvasGestureSavedMode.Value;
             if (_palmGroupSavedMode.HasValue) return _palmGroupSavedMode.Value;
             return isPalmEraserActive || _changingPalmMode ? palmEraserPreviousEditingMode : mode;
         }
@@ -52,25 +47,15 @@ namespace Ink_Canvas
             return Settings.Canvas.EnablePalmEraser && !IsCurrentPageFrozen
                 && !_isVideoPresenterSpecialMode && !IsBoardRoamingMode
                 && !isSingleFingerDragMode && drawingShapeMode == 0
-#if ICC_NATIVE_WET_INK
-                && ResolveLogicalInkTool() == LogicalInkTool.Pen
-#else
                 && (_currentToolMode == "pen" || _currentToolMode == "color"
                     || GetPalmLogicalEditingMode() == InkCanvasEditingMode.Ink)
-#endif
                 && !isInMultiTouchMode
                 && !(currentMode == 1 ? Settings.Gesture.IsEnableMultiTouchModeBoard : Settings.Gesture.IsEnableMultiTouchMode);
         }
 
         private bool UpdatePalmContact(PalmEraserContactTracker contact, double width, double height,
-            out double eraserW, out double eraserH, string source = "WPF")
+            out double eraserW, out double eraserH)
         {
-#if ICC_NATIVE_WET_INK
-            var policy = BuildPalmRoutePolicy(source);
-            double threshold = Math.Max(policy.BoundsWidthDip,
-                policy.BoundsWidthDip * policy.ThresholdFactor * policy.SensitivityMultiplier);
-            double scale = policy.EraserSizeFactor * (policy.IsSpecialScreen ? policy.TouchMultiplier : 1);
-#else
             var advanced = Settings.Advanced;
             bool nib = Settings.Startup.IsEnableNibMode;
             double sensitivity = Settings.Canvas.PalmEraserSensitivity == 0 ? 3
@@ -80,13 +65,12 @@ namespace Ink_Canvas
             double scale = (nib ? advanced.NibModeBoundsWidthEraserSize : advanced.FingerModeBoundsWidthEraserSize)
                 * (advanced.IsSpecialScreen ? advanced.TouchMultiplier : 1);
             if (TouchCalibrationPolicy.TryResolve(advanced.TouchCalibration,
-                TouchCalibrationDisplay.Capture(this, source), Settings.Canvas.PalmEraserSensitivity,
+                TouchCalibrationDisplay.Capture(this, "WPF"), Settings.Canvas.PalmEraserSensitivity,
                 out var calibratedThreshold, out var calibratedScale))
             {
                 threshold = calibratedThreshold;
                 scale = calibratedScale;
             }
-#endif
             return contact.Update(width, height, threshold, scale, isEraserCircleShape, out eraserW, out eraserH);
         }
 
@@ -141,11 +125,16 @@ namespace Ink_Canvas
 
         private bool TryHandlePalmGroupTouch(TouchEventArgs e, bool down)
         {
+            int id = e.TouchDevice.Id;
+            // Palm-group membership is established on TouchDown. Ordinary drawing moves
+            // cannot join an existing group, so avoid settings validation and display
+            // environment capture on every input sample unless this contact is grouped.
+            if (!down && !_palmGroupDevices.ContainsKey(id)) return false;
+
             var record = Settings.Advanced.TouchCalibration;
             if (record?.UsePointGrouping != true || !record.IsValid() || !CanStartPalmEraser()) return false;
             if (!record.Environment.Matches(TouchCalibrationDisplay.Capture(this, "WPF"))) return false;
             if (_pluginCanvasGestureHandler != null) return false;
-            int id = e.TouchDevice.Id;
             var point = e.GetTouchPoint(inkCanvas).Position;
             if (down)
             {
@@ -167,10 +156,13 @@ namespace Ink_Canvas
                 _palmGroupTracker.Down(id, point.X, point.Y, (long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency)));
                 _palmGroupDevices[id] = e.TouchDevice;
                 CancelPalmTouchPreview(id);
-                _palmGroupStrokes[id] = new Stroke(new StylusPointCollection { new StylusPoint(point.X, point.Y) },
-                    inkCanvas.DefaultDrawingAttributes.Clone());
-                GetStrokeVisual(id).Stroke = _palmGroupStrokes[id];
-                RealtimeInkFrameScheduler.RequestRedraw(GetStrokeVisual(id));
+                if (!_palmGroupErasing)
+                {
+                    _palmGroupStrokes[id] = new Stroke(new StylusPointCollection { new StylusPoint(point.X, point.Y) },
+                        inkCanvas.DefaultDrawingAttributes.Clone());
+                    GetStrokeVisual(id).Stroke = _palmGroupStrokes[id];
+                    RealtimeInkFrameScheduler.RequestRedraw(GetStrokeVisual(id));
+                }
                 inkCanvas.LostTouchCapture -= PalmGroup_LostTouchCapture;
                 inkCanvas.LostTouchCapture += PalmGroup_LostTouchCapture;
                 inkCanvas.CaptureTouch(e.TouchDevice);
@@ -204,11 +196,12 @@ namespace Ink_Canvas
                 return;
             }
             _palmGroupTracker.Evaluate((long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency)));
-            foreach (int id in _palmGroupTracker.PalmIds.Select(id => (int)id).ToArray())
-            {
-                if (_palmGroupStrokes.Remove(id)) CancelPalmTouchPreview(id);
-            }
             if (!_palmGroupTracker.TryGetCenter(out var x, out var y)) return;
+            // 与面积路线一致：手掌一旦激活，本轮所有触点都不再书写，直到全部抬起。
+            // 后到或未纳入分组的手指也必须丢弃预览，不能在收笔时提交为干墨。
+            _palmGroupErasing = true;
+            foreach (int id in _palmGroupStrokes.Keys.ToArray()) CancelPalmTouchPreview(id);
+            _palmGroupStrokes.Clear();
             if (!PalmEraserContactTracker.TryGetEraserSize(record.OutlineWidth, record.OutlineHeight, 0.01,
                 Math.Sqrt(record.SizeAdjustment), isEraserCircleShape, out var width, out var height)) return;
             if (!isPalmEraserActive) BeginPalmEraser(new Point(x, y), width, height);
@@ -260,6 +253,7 @@ namespace Ink_Canvas
             _palmGroupDevices.Clear();
             _palmGroupStrokes.Clear();
             _palmGroupTracker.Reset();
+            _palmGroupErasing = false;
             inkCanvas.IsManipulationEnabled = _palmGroupSavedManipulation;
             _changingPalmMode = true;
             try
@@ -291,13 +285,6 @@ namespace Ink_Canvas
             CleanupRealtimeBrushTipState(id);
             CancelPauseStraightenTimer(id);
             EndTouchInkInputIfIdle();
-#if ICC_NATIVE_WET_INK
-            // WPF fallback 的 pointer namespace 与 WpfPointerInputSource 保持一致。
-            uint pointer = 0x80000000 | (unchecked((uint)id) & 0x3FFFFFFF);
-            _nativePointerUpdatePump?.DiscardPointer(pointer);
-            _nativeInkController?.Cancel(pointer);
-            _wetInkWindowHost?.SignalWork();
-#endif
         }
 
         private bool FinishPalmTouch(TouchEventArgs e)
@@ -408,9 +395,6 @@ namespace Ink_Canvas
                     if (_palmTouchDevice.Captured == inkCanvas) inkCanvas.ReleaseTouchCapture(_palmTouchDevice);
                 }
                 _palmTouchDevice = null;
-#if ICC_NATIVE_WET_INK
-                _palmNativePointer = null;
-#endif
                 _palmContact = null;
                 _palmLastPoint = null;
                 DisableEraserOverlay();
@@ -427,82 +411,14 @@ namespace Ink_Canvas
             SetCursorBasedOnEditingMode(inkCanvas);
         }
 
-        private readonly Dictionary<uint, PalmEraserContactTracker> _nativePalmContacts = new();
         internal void ResetTouchCalibrationInput() => ResetPalmEraser();
 
         private void ResetPalmEraser()
         {
             CancelPalmGroup();
             EndPalmEraser();
-            _nativePalmContacts.Clear();
             _palmContacts.Clear();
             _palmSuppressedTouches.Clear();
-            _palmSuppressedPointers.Clear();
         }
-
-#if ICC_NATIVE_WET_INK
-        private bool TryHandleNativePalm(NativePointerInputBatch batch, NativePointerFacts facts, bool canStart)
-        {
-            if (batch.InputKind != NativeInkInputKind.Touch) return false;
-            // WPF fallback 由 PreviewTouch 管理，不能把同一帧再次送入滤波窗。
-            if (batch.IsWpfFallback)
-            {
-                bool suppressed = isPalmEraserActive
-                    || _palmSuppressedTouches.Contains((int)(batch.PointerId & 0x3FFFFFFF));
-                if (suppressed) CancelNativePalmInk(batch.PointerId);
-                return suppressed;
-            }
-            if (isPalmEraserActive && !canStart)
-            {
-                EndPalmEraser();
-                _palmSuppressedPointers.Remove(batch.PointerId);
-                CancelNativePalmInk(batch.PointerId);
-                return false;
-            }
-            if (isPalmEraserActive)
-            {
-                _palmSuppressedPointers.Add(batch.PointerId);
-                CancelNativePalmInk(batch.PointerId);
-                if (!CanStartPalmEraser() || HasCanceledFlag(facts))
-                    EndPalmEraser();
-                else if (_palmNativePointer == batch.PointerId
-                    && UpdatePalmContact(_palmContact, facts.ContactWidthDip, facts.ContactHeightDip, out var w, out var h, "Pointer"))
-                    MovePalmEraser(TranslatePoint(new Point(facts.XDip, facts.YDip), inkCanvas), w, h);
-                return true;
-            }
-            if (_palmSuppressedPointers.Contains(batch.PointerId)) return true;
-            if (!canStart || !CanStartPalmEraser() || HasCanceledFlag(facts)) return false;
-            if (!_nativePalmContacts.TryGetValue(batch.PointerId, out var contact))
-                _nativePalmContacts[batch.PointerId] = contact = new PalmEraserContactTracker();
-            if (!UpdatePalmContact(contact, facts.ContactWidthDip, facts.ContactHeightDip, out var width, out var height, "Pointer"))
-                return false;
-            _nativePointerUpdatePump?.DiscardPointer(batch.PointerId);
-            _nativeInkController?.Cancel(batch.PointerId);
-            _wetInkWindowHost?.SignalWork();
-            _palmContact = contact;
-            _palmNativePointer = batch.PointerId;
-            _palmSuppressedPointers.Add(batch.PointerId);
-            BeginPalmEraser(TranslatePoint(new Point(facts.XDip, facts.YDip), inkCanvas), width, height);
-            return true;
-        }
-
-        private void CancelNativePalmInk(uint pointerId)
-        {
-            _nativePointerUpdatePump?.DiscardPointer(pointerId);
-            _nativeInkController?.Cancel(pointerId);
-            StopNativePauseStraightenTimer(pointerId);
-            _wetInkWindowHost?.SignalWork();
-        }
-
-        private bool FinishNativePalm(NativePointerInputBatch batch)
-        {
-            if (batch.IsWpfFallback || batch.InputKind != NativeInkInputKind.Touch) return false;
-            _nativePalmContacts.Remove(batch.PointerId);
-            bool suppressed = _palmSuppressedPointers.Remove(batch.PointerId);
-            if (suppressed) CancelNativePalmInk(batch.PointerId);
-            if (_palmNativePointer == batch.PointerId) EndPalmEraser();
-            return suppressed;
-        }
-#endif
     }
 }

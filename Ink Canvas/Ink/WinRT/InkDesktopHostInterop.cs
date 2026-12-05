@@ -55,22 +55,31 @@ namespace Ink_Canvas.Ink.WinRT
     }
 
     [ComImport]
+    [ComVisible(true)]
     [Guid("ccda0a9a-1b78-4632-bb96-97800662e26c")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IInkHostWorkItem
+    public interface IInkHostWorkItem
     {
         [PreserveSig]
         int Invoke();
     }
 
     [ComImport]
+    [ComVisible(true)]
     [Guid("fabea3fc-b108-45b6-a9fc-8d08fa9f85cf")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IInkCommitRequestHandler
+    public interface IInkCommitRequestHandler
     {
         [PreserveSig]
         int OnCommitRequested();
     }
+
+    // InkDesktopHost dispatches callbacks across apartments; Framework CCWs must expose agility explicitly.
+    [ComImport]
+    [ComVisible(true)]
+    [Guid("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IAgileObject { }
 
     internal static class InkDesktopHostInterop
     {
@@ -107,7 +116,8 @@ namespace Ink_Canvas.Ink.WinRT
         }
     }
 
-    internal sealed class ManagedInkWorkItem : IInkHostWorkItem
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public sealed class ManagedInkWorkItem : IInkHostWorkItem, IAgileObject
     {
         private readonly Func<int> _callback;
 
@@ -129,7 +139,8 @@ namespace Ink_Canvas.Ink.WinRT
         }
     }
 
-    internal sealed class InkCommitRequestHandler : IInkCommitRequestHandler
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public sealed class InkCommitRequestHandler : IInkCommitRequestHandler, IAgileObject
     {
         private readonly IDCompositionDevice _compositionDevice;
 

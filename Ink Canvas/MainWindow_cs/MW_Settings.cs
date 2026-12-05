@@ -1125,7 +1125,8 @@ namespace Ink_Canvas
             Settings.Appearance.Theme = 0;
             Settings.Appearance.EnableChickenSoupInWhiteboardMode = true;
             Settings.Appearance.EnableTimeDisplayInWhiteboardMode = true;
-            Settings.Appearance.ChickenSoupSource = 1;
+            Settings.Appearance.ChickenSoupSource = -1;
+            Settings.Appearance.EnabledPresetTipsSources = new List<string> { "mottos" };
             Settings.Appearance.ViewboxFloatingBarOpacityValue = 1.0;
             Settings.Appearance.ViewboxFloatingBarOpacityInPPTValue = 1.0;
             Settings.Appearance.EnableTrayIcon = true;
@@ -1292,7 +1293,7 @@ namespace Ink_Canvas
                 SetSettingsToRecommendation();
                 Settings.Automation.AutoDelSavedFiles = true;
                 Settings.Automation.AutoDelSavedFilesDaysThreshold = 15;
-                Settings.Automation.AutoSavedStrokesLocation = @"D:\Ink Canvas\AutoSavedStrokes";
+                Settings.Automation.AutoSavedStrokesLocation = System.IO.Path.Combine(App.RootPath, "Saves");
                 SaveSettingsToFile();
 
                 // 确保工具栏配置也被重置为默认值
@@ -1327,7 +1328,7 @@ namespace Ink_Canvas
                 void SetIcon(ToolbarImageButton btn, bool isSolid, string solidGeom, string linedGeom)
                 {
                     if (btn == null) return;
-                    btn.Icon.Geometry = Geometry.Parse(isSolid ? solidGeom : linedGeom);
+                    InkResourceCache.SetGeometry(btn.Icon, isSolid ? solidGeom : linedGeom);
                 }
 
                 if (Settings.Appearance.UseLegacyFloatingBarUI)
@@ -1517,6 +1518,11 @@ namespace Ink_Canvas
             {
                 RightQuickPanelShadow.Opacity = 0.3;
             }
+
+            // 拖动把手会直接改这些元素的 Margin（拖拽是位置的真值来源）。
+            // 先把弹簧偏移归零，否则残留的视觉位移会叠加到新 Margin 上，
+            // 表现是"拖动时把手追不上鼠标 / 松手后跳一下"。
+            SnapFloatingBarMotionToLayout();
 
             // Update unfolded/folded margins in real-time
             if (LeftUnFoldButtonQuickPanel != null)

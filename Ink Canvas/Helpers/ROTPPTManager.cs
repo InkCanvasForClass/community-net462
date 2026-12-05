@@ -1,4 +1,5 @@
 using Microsoft.Office.Interop.PowerPoint;
+using InkCanvasPPTAgent.Contracts;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -434,7 +435,7 @@ namespace Ink_Canvas.Helpers
                                         {
                                             try
                                             {
-                                                SlideShowNextSlide?.Invoke(_pptSlideShowWindow);
+                                                SlideShowNextSlide?.Invoke(CreateSlideShowState(_pptSlideShowWindow));
                                             }
                                             catch (Exception ex)
                                             {
@@ -491,7 +492,6 @@ namespace Ink_Canvas.Helpers
                                 _pptSlideShowWindow = null;
                                 _lastPolledSlideNumber = -1;
                                 _polling = 1;
-                                SlidesCount = 0;
 
                                 _lastSlideShowState = false;
                                 _cachedIsInSlideShow = false;
@@ -511,8 +511,8 @@ namespace Ink_Canvas.Helpers
                             }
                             else
                             {
+                                // 未在放映不代表文稿已关闭；保留仍打开的演示文稿的页数。
                                 _lastPolledSlideNumber = -1;
-                                SlidesCount = 0;
                             }
                         }
                     }
@@ -1292,6 +1292,39 @@ namespace Ink_Canvas.Helpers
             }
         }
 
+        // ROT 的 COM 对象只能在拥有它们的监控 STA 线程中读取。
+        // 事件发往 UI Dispatcher 前，将需要的状态复制为纯托管 DTO。
+        private static PPTState CreateSlideShowState(object payload)
+        {
+            var state = new PPTState();
+            if (payload == null) return state;
+            try
+            {
+                dynamic window = payload;
+                dynamic view = window.View;
+                dynamic presentation = window.Presentation;
+                state.SlideIndex = (int)view.CurrentShowPosition;
+                state.SlideId = (int)view.Slide.SlideID;
+                state.PresentationName = (string)presentation.Name;
+                state.PresentationFullName = (string)presentation.FullName;
+                dynamic slides = presentation.Slides;
+                state.TotalSlides = (int)slides.Count;
+                state.IsRunning = true;
+                var ids = new int[state.TotalSlides];
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    try { ids[i] = (int)slides[i + 1].SlideID; }
+                    catch (COMException) { /* 缺失的单页 ID 由 UI 侧按位置处理。 */ }
+                }
+                state.SlideIds = ids;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.WriteLogToFile($"在 ROT STA 线程快照放映状态失败: {ex}", LogHelper.LogType.Warning);
+            }
+            return state;
+        }
+
         private void OnSlideShowBegin(object wn)
         {
             try
@@ -1365,7 +1398,7 @@ namespace Ink_Canvas.Helpers
                     SlideShowStateChanged?.Invoke(true);
                 }
 
-                SlideShowBegin?.Invoke(wn);
+                SlideShowBegin?.Invoke(CreateSlideShowState(wn));
             }
             catch (Exception ex)
             {
@@ -1398,7 +1431,7 @@ namespace Ink_Canvas.Helpers
                 }
 
                 UpdateCurrentPresentationInfo();
-                SlideShowNextSlide?.Invoke(wn);
+                SlideShowNextSlide?.Invoke(CreateSlideShowState(wn));
             }
             catch (Exception ex)
             {
@@ -1411,9 +1444,12 @@ namespace Ink_Canvas.Helpers
             try
             {
                 _updateTime = DateTime.Now;
-                SlidesCount = 0;
                 _lastPolledSlideNumber = -1;
                 _polling = 1;
+
+                // 在释放 ROT RCW 前创建纯托管快照，供 UI 线程完成放映收尾与墨迹归档。
+                var slideShowState = CreateSlideShowState(_pptSlideShowWindow);
+                slideShowState.IsRunning = false;
 
                 PPTROTConnectionHelper.SafeReleaseComObject(_pptSlideShowWindow);
                 _pptSlideShowWindow = null;
@@ -1430,7 +1466,7 @@ namespace Ink_Canvas.Helpers
                     SlideShowStateChanged?.Invoke(false);
                 }
 
-                SlideShowEnd?.Invoke(null);
+                SlideShowEnd?.Invoke(slideShowState);
             }
             catch (Exception ex)
             {
@@ -1862,14 +1898,21 @@ namespace Ink_Canvas.Helpers
             }
         }
 
-        public List<PPTSlideThumbnail> ExportSlideThumbnails(int width, int height, IProgress<double> progress = null)
+        public List<PPTSlideThumbnail> ExportSlideThumbnails(
+            int width,
+            int height,
+            IProgress<double> progress = null,
+            CancellationToken cancellationToken = default)
         {
             var result = new List<PPTSlideThumbnail>();
             string tempDir = null;
             object slides = null;
+            string presentationPath = null;
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 object activePresentation = CurrentPresentation;
                 if (activePresentation == null || !Marshal.IsComObject(activePresentation)) return result;
 
@@ -1881,11 +1924,39 @@ namespace Ink_Canvas.Helpers
                 int count = slideCollection.Count;
                 if (count <= 0) return result;
 
+                bool canUseDiskCache = false;
+                long presentationLength = -1;
+                long presentationLastWriteTicks = -1;
+                string presentationName = null;
+                string presentationId = null;
+                try
+                {
+                    presentationPath = presentation.FullName;
+                    presentationName = Convert.ToString(presentation.Name);
+                    presentationId = PPTPresentationStorage.CreatePresentationId(presentationName, count, presentationPath);
+                    var presentationFile = new FileInfo(presentationPath);
+                    if (presentationFile.Exists)
+                    {
+                        presentationLength = presentationFile.Length;
+                        presentationLastWriteTicks = presentationFile.LastWriteTimeUtc.Ticks;
+                        canUseDiskCache = MainWindow.Settings?.PowerPointSettings?.EnablePPTThumbnailDiskCache == true &&
+                                          Convert.ToInt32(presentation.Saved) != 0;
+                    }
+                }
+                catch { }
+                if (canUseDiskCache && PPTThumbnailDiskCache.TryLoad(presentationPath, presentationName, width, height, count, cancellationToken, out var cachedThumbnails))
+                {
+                    progress?.Report(1.0);
+                    return cachedThumbnails;
+                }
+
                 tempDir = Path.Combine(Path.GetTempPath(), "InkCanvas", "PPTPreviews", Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempDir);
 
                 for (int i = 1; i <= count; i++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     object slide = null;
                     try
                     {
@@ -1893,11 +1964,16 @@ namespace Ink_Canvas.Helpers
                         dynamic slideObj = slide;
                         var imagePath = Path.Combine(tempDir, $"slide_{i:0000}.png");
                         slideObj.Export(imagePath, "PNG", width, height);
+                        cancellationToken.ThrowIfCancellationRequested();
                         result.Add(new PPTSlideThumbnail
                         {
                             SlideNumber = i,
                             PngBytes = File.ReadAllBytes(imagePath)
                         });
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
                     }
                     catch (Exception ex)
                     {
@@ -1910,6 +1986,35 @@ namespace Ink_Canvas.Helpers
 
                     progress?.Report((double)i / count);
                 }
+
+                bool isStillSavedRevision = false;
+                try
+                {
+                    // Re-read the live presentation identity after exporting. Save As can change
+                    // FullName/Name while the original file metadata remains unchanged.
+                    string currentPresentationPath = Convert.ToString(presentation.FullName);
+                    string currentPresentationName = Convert.ToString(presentation.Name);
+                    int currentSlideCount = Convert.ToInt32(slideCollection.Count);
+                    var currentFile = new FileInfo(presentationPath);
+                    isStillSavedRevision = canUseDiskCache &&
+                        MainWindow.Settings?.PowerPointSettings?.EnablePPTThumbnailDiskCache == true &&
+                        Convert.ToInt32(presentation.Saved) != 0 &&
+                        string.Equals(currentPresentationPath, presentationPath, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(currentPresentationName, presentationName, StringComparison.Ordinal) &&
+                        currentSlideCount == count &&
+                        PPTPresentationStorage.CreatePresentationId(currentPresentationName, currentSlideCount, currentPresentationPath) == presentationId &&
+                        currentFile.Exists && currentFile.Length == presentationLength &&
+                        currentFile.LastWriteTimeUtc.Ticks == presentationLastWriteTicks;
+                }
+                catch { }
+                if (isStillSavedRevision && result.Count == count)
+                {
+                    PPTThumbnailDiskCache.Save(presentationPath, presentationName, width, height, count, result);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Ink;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -68,6 +69,7 @@ namespace Ink_Canvas
         private readonly HashSet<int> _activeTouchStrokeIds = new HashSet<int>();
         private bool _isInkCanvasManipulationEnabledBeforeTouchInk;
         private bool _hasStoredInkCanvasManipulationStateForTouchInk;
+        private DateTime _boothLastStrokeEndTime = DateTime.MinValue;
 
         private readonly Dictionary<int, DispatcherTimer> _pauseStraightenTimers = new Dictionary<int, DispatcherTimer>();
         private const int PauseStraightenDelayMs = 300;
@@ -187,6 +189,7 @@ namespace Ink_Canvas
 
         private void BeginTouchInkInput()
         {
+            if (inkCanvas == null) return;
             if (!_hasStoredInkCanvasManipulationStateForTouchInk)
             {
                 _isInkCanvasManipulationEnabledBeforeTouchInk = inkCanvas.IsManipulationEnabled;
@@ -197,7 +200,12 @@ namespace Ink_Canvas
 
         private void EndTouchInkInputIfIdle()
         {
-            if (_activeRealtimeTouchStrokeIds.Count != 0 || _activeRealtimeStylusStrokeIds.Count != 0 || _activeTouchStrokeIds.Count != 0)
+            if (inkCanvas == null) return;
+            if ((_activeRealtimeTouchStrokeIds?.Count ?? 0) != 0 ||
+                (_activeRealtimeStylusStrokeIds?.Count ?? 0) != 0 ||
+                (_activeTouchStrokeIds?.Count ?? 0) != 0)
+                return;
+            if (_isVideoPresenterSpecialMode && ((dec?.Count ?? 0) != 0 || (_boothDownTouchIds?.Count ?? 0) != 0))
                 return;
             if (!_hasStoredInkCanvasManipulationStateForTouchInk)
                 return;
@@ -231,11 +239,24 @@ namespace Ink_Canvas
             }
             _pauseStraightenTimers.Clear();
             EndTouchInkInputIfIdle();
+
+            if (_isVideoPresenterSpecialMode)
+            {
+                _boothDownTouchIds.Clear();
+                dec.Clear();
+                RestoreBoothInkEditingMode("abort-touch");
+            }
         }
 
         internal void EnsureRealtimeStylusPipelineBinding()
         {
             if (inkCanvas == null) return;
+            // 课件套索沿用逻辑 select，不能被设置刷新重新打开内建墨迹采集。
+            if (_presentationElementSelection)
+            {
+                inkCanvas.EditingMode = InkCanvasEditingMode.None;
+                return;
+            }
 
             inkCanvas.StylusDown -= MainWindow_StylusDown;
             inkCanvas.StylusMove -= MainWindow_StylusMove;
@@ -244,6 +265,12 @@ namespace Ink_Canvas
             inkCanvas.StylusDown += MainWindow_StylusDown;
             inkCanvas.StylusMove += MainWindow_StylusMove;
             inkCanvas.StylusUp += MainWindow_StylusUp;
+
+            if (IsBoardRoamingMode)
+            {
+                inkCanvas.EditingMode = InkCanvasEditingMode.None;
+                return;
+            }
 
             // 手动 StrokeVisual 采集（实时笔锋 / 多指书写）要求 InkCanvas 自身不收集笔画；
             // 其余情况保持 Ink，由 InkCanvas 内建采集，两者不可同时生效。
@@ -383,100 +410,6 @@ namespace Ink_Canvas
                 yield return p;
         }
 
-        private static int GetTouchInterpolationStepCount(double distance, double spacing, int maxSteps = 24)
-        {
-            var safeSpacing = Math.Max(0.1, spacing);
-            var cappedMaxSteps = Math.Max(1, maxSteps);
-            return Math.Min(cappedMaxSteps, Math.Max(1, (int)Math.Ceiling(distance / safeSpacing)));
-        }
-
-        private static Point GetTouchInterpolationPoint(
-            RealtimeBrushTipState state,
-            Point to,
-            int stepIndex,
-            int stepCount)
-        {
-            var from = state.LastTouchPoint;
-            var chord = to - from;
-            var t = (double)stepIndex / stepCount;
-
-            if (state.HasTouchDirection && state.LastTouchDirection.LengthSquared > 0.0001)
-            {
-                var incoming = state.LastTouchDirection;
-                incoming.Normalize();
-                var current = chord;
-                current.Normalize();
-                var dot = Math.Max(-1, Math.Min(1, incoming.X * current.X + incoming.Y * current.Y));
-                if (Math.Acos(dot) < Math.PI * 0.72)
-                {
-                    var tangentLength = Math.Min(chord.Length * 0.45, 18);
-                    var c1 = from + incoming * tangentLength;
-                    var c2 = to - current * tangentLength;
-                    var u = 1 - t;
-                    return new Point(
-                        u * u * u * from.X + 3 * u * u * t * c1.X + 3 * u * t * t * c2.X + t * t * t * to.X,
-                        u * u * u * from.Y + 3 * u * u * t * c1.Y + 3 * u * t * t * c2.Y + t * t * t * to.Y);
-                }
-            }
-
-            return new Point(from.X + chord.X * t, from.Y + chord.Y * t);
-        }
-
-        // Target Added/Raw about 2x-4x for TouchVelocity: hard-cap steps and use larger spacing.
-        private static void GetTouchVelocityInterpolationParams(
-            RealtimeBrushTipState state,
-            Point to,
-            double speed,
-            out double spacing,
-            out int maxSteps)
-        {
-            var chord = to - state.LastTouchPoint;
-            var distance = chord.Length;
-            if (distance < 0.1)
-            {
-                spacing = 2.0;
-                maxSteps = 1;
-                return;
-            }
-
-            var turnAngleDegrees = 0.0;
-            if (state.HasTouchDirection && state.LastTouchDirection.LengthSquared > 0.0001)
-            {
-                var previous = state.LastTouchDirection;
-                previous.Normalize();
-                var current = chord;
-                current.Normalize();
-                var dot = Math.Max(-1, Math.Min(1, previous.X * current.X + previous.Y * current.Y));
-                turnAngleDegrees = Math.Acos(dot) * 180.0 / Math.PI;
-            }
-
-            // Straight motion: sparse samples. Curves keep denser samples but still hard-capped.
-            if (turnAngleDegrees >= 35.0)
-            {
-                spacing = 1.6;
-                maxSteps = 5;
-                return;
-            }
-
-            if (speed < 300.0)
-                spacing = 2.0;
-            else if (speed < 900.0)
-                spacing = 3.2;
-            else
-                spacing = 4.5;
-
-            if (turnAngleDegrees > 18.0)
-            {
-                var curvatureFactor = Math.Min(1.0, (turnAngleDegrees - 18.0) / 17.0);
-                spacing = spacing + (1.6 - spacing) * curvatureFactor;
-                maxSteps = 5;
-            }
-            else
-            {
-                maxSteps = 3;
-            }
-        }
-
         private static void UpdateTouchInterpolationState(RealtimeBrushTipState state, Point point)
         {
             var delta = point - state.LastTouchPoint;
@@ -489,7 +422,23 @@ namespace Ink_Canvas
             state.LastTouchPoint = point;
         }
 
-        private void AppendInterpolatedTouchPoints(StrokeVisual strokeVisual, int strokeId, Point point)
+        /// <summary>
+        /// Enumerates all coalesced intermediate touch samples followed by the current sample.
+        /// </summary>
+        internal static IEnumerable<Point> EnumerateTouchMovePoints(
+            IEnumerable<Point> intermediatePoints,
+            Point currentPoint)
+        {
+            if (intermediatePoints != null)
+            {
+                foreach (var point in intermediatePoints)
+                    yield return point;
+            }
+
+            yield return currentPoint;
+        }
+
+        private void AppendTouchSample(StrokeVisual strokeVisual, int strokeId, Point point)
         {
             if (strokeVisual == null) return;
             var startedAt = RealtimeInkPerformanceMonitor.IsDebugLoggingEnabled ? Stopwatch.GetTimestamp() : 0L;
@@ -500,23 +449,15 @@ namespace Ink_Canvas
                 {
                     state = new RealtimeBrushTipState { HasTouchPoint = true, LastTouchPoint = point };
                     _realtimeBrushTipStates[strokeId] = state;
-                    strokeVisual.Add(new StylusPoint(point.X, point.Y, 0.5f));
-                    return;
                 }
-
-                if (!state.HasTouchPoint)
+                else
                 {
                     state.HasTouchPoint = true;
-                    state.LastTouchPoint = point;
-                    strokeVisual.Add(new StylusPoint(point.X, point.Y, 0.5f));
-                    return;
+                    UpdateTouchInterpolationState(state, point);
                 }
 
-                foreach (var p in InterpolateTouchPoints(state, point))
-                {
-                    strokeVisual.Add(new StylusPoint(p.X, p.Y, 0.5f));
-                }
-                UpdateTouchInterpolationState(state, point);
+                // Preserve the coordinates provided by WPF; do not synthesize points between samples.
+                strokeVisual.Add(new StylusPoint(point.X, point.Y, 0.5f));
             }
             finally
             {
@@ -531,6 +472,7 @@ namespace Ink_Canvas
                 }
             }
         }
+
         private bool TryAppendRealtimeVelocityBrushTipPoints(StrokeVisual strokeVisual, StylusEventArgs e)
         {
             if (!ShouldUseRealtimeVelocityBrushTip() || strokeVisual == null || e?.StylusDevice == null)
@@ -679,7 +621,8 @@ namespace Ink_Canvas
             float? motionSpeed = null,
             float? motionDt = null,
             bool updateSampleRate = true,
-            bool useMidPointChain = true)
+            bool useMidPointChain = true,
+            bool usePositionFilter = true)
         {
             var allow = strokeId == MouseRealtimeStrokeId
                 ? ShouldUseRealtimeVelocityBrushTipForMouse()
@@ -708,8 +651,8 @@ namespace Ink_Canvas
             var dist = (float)Math.Sqrt(dx * dx + dy * dy);
             var speed = Math.Max(0f, motionSpeed ?? dist / dt);
 
-            var filteredX = state.FilterX.Filter(rawX, dt, speed);
-            var filteredY = state.FilterY.Filter(rawY, dt, speed);
+            var filteredX = usePositionFilter ? state.FilterX.Filter(rawX, dt, speed) : rawX;
+            var filteredY = usePositionFilter ? state.FilterY.Filter(rawY, dt, speed) : rawY;
 
             rawPressure = RealtimeClamp(rawPressure, 0f, 1f);
             if (Math.Abs(rawPressure - 0.5f) > 0.02f)
@@ -772,7 +715,80 @@ namespace Ink_Canvas
             return true;
         }
 
-        private bool TryAppendRealtimeVelocityBrushTipInterpolatedPoints(StrokeVisual strokeVisual, int strokeId, Point point, float rawPressure = 0.5f)
+        private bool TryAppendRealtimeVelocityBrushTipSample(
+            StrokeVisual strokeVisual,
+            int strokeId,
+            Point point,
+            float rawPressure,
+            long inputTimestampTicks)
+        {
+            if (strokeVisual == null) return false;
+            if (!_realtimeBrushTipStates.TryGetValue(strokeId, out var state))
+                return TryAppendRealtimeVelocityBrushTipPoint(strokeVisual, strokeId, point, rawPressure);
+
+            var startedAt = RealtimeInkPerformanceMonitor.IsDebugLoggingEnabled ? Stopwatch.GetTimestamp() : 0L;
+            var initialPointCount = strokeVisual.Stroke?.StylusPoints.Count ?? 0;
+            try
+            {
+                if (!state.HasTouchPoint)
+                {
+                    state.HasTouchPoint = true;
+                    state.LastTouchPoint = point;
+                }
+
+                var eventDt = state.LastTouchInputTimestampTicks > 0
+                    ? Math.Max(
+                        0.001f,
+                        (float)((inputTimestampTicks - state.LastTouchInputTimestampTicks)
+                                / (double)Stopwatch.Frequency))
+                    : 1f / 60f;
+                var eventChord = point - state.LastTouchPoint;
+                if (eventChord.Length < 0.1 && state.HasSeed)
+                {
+                    UpdateTouchInterpolationState(state, point);
+                    state.LastTouchInputTimestampTicks = inputTimestampTicks;
+                    return false;
+                }
+
+                var eventSpeed = (float)(eventChord.Length / eventDt);
+                var sampleRate = 1f / eventDt;
+                state.SmoothedSampleRateHz = state.SmoothedSampleRateHz * 0.85f + sampleRate * 0.15f;
+
+                var appended = TryAppendRealtimeVelocityBrushTipPointCore(
+                    strokeVisual,
+                    strokeId,
+                    point,
+                    rawPressure,
+                    eventSpeed,
+                    eventDt,
+                    false,
+                    false,
+                    false);
+
+                UpdateTouchInterpolationState(state, point);
+                state.LastTouchInputTimestampTicks = inputTimestampTicks;
+                return appended;
+            }
+            finally
+            {
+                if (startedAt != 0L)
+                {
+                    var finalPointCount = strokeVisual.Stroke?.StylusPoints.Count ?? initialPointCount;
+                    RealtimeInkPerformanceMonitor.RecordInputEvent(
+                        strokeVisual,
+                        1,
+                        Math.Max(0, finalPointCount - initialPointCount),
+                        Stopwatch.GetTimestamp() - startedAt);
+                }
+            }
+        }
+
+        private bool TryAppendRealtimeVelocityBrushTipInterpolatedPoints(
+            StrokeVisual strokeVisual,
+            int strokeId,
+            Point point,
+            float rawPressure = 0.5f,
+            long? inputTimestampTicks = null)
         {
             if (!_realtimeBrushTipStates.TryGetValue(strokeId, out var state))
                 return TryAppendRealtimeVelocityBrushTipPoint(strokeVisual, strokeId, point, rawPressure);
@@ -786,74 +802,19 @@ namespace Ink_Canvas
                 {
                     state.HasTouchPoint = true;
                     state.LastTouchPoint = point;
-                    state.LastTouchInputTimestampTicks = Stopwatch.GetTimestamp();
+                    state.LastTouchInputTimestampTicks = inputTimestampTicks ?? Stopwatch.GetTimestamp();
                     return TryAppendRealtimeVelocityBrushTipPointCore(strokeVisual, strokeId, point, rawPressure);
                 }
 
-                var isTouchVelocity = _activeRealtimeTouchStrokeIds.Contains(strokeId);
-                if (isTouchVelocity)
+                foreach (var p in InterpolateTouchPoints(state, point))
                 {
-                    var touchInputTimestampTicks = Stopwatch.GetTimestamp();
-                    var eventDt = state.LastTouchInputTimestampTicks > 0
-                        ? Math.Max(
-                            0.001f,
-                            (float)((touchInputTimestampTicks - state.LastTouchInputTimestampTicks)
-                                    / (double)Stopwatch.Frequency))
-                        : 1f / 60f;
-                    var eventChord = point - state.LastTouchPoint;
-                    if (eventChord.Length < 0.1)
-                    {
-                        UpdateTouchInterpolationState(state, point);
-                        state.LastTouchInputTimestampTicks = touchInputTimestampTicks;
-                        return false;
-                    }
-
-                    var eventSpeed = (float)(eventChord.Length / eventDt);
-                    GetTouchVelocityInterpolationParams(
-                        state,
-                        point,
-                        eventSpeed,
-                        out var interpolationSpacing,
-                        out var maxSteps);
-                    var stepCount = GetTouchInterpolationStepCount(
-                        eventChord.Length,
-                        interpolationSpacing,
-                        maxSteps);
-                    var pointDt = eventDt / stepCount;
-                    var sampleRate = 1f / eventDt;
-                    state.SmoothedSampleRateHz = state.SmoothedSampleRateHz * 0.85f + sampleRate * 0.15f;
-                    for (var stepIndex = 1; stepIndex <= stepCount; stepIndex++)
-                    {
-                        var interpolatedPoint = GetTouchInterpolationPoint(
-                            state,
-                            point,
-                            stepIndex,
-                            stepCount);
-                        appended |= TryAppendRealtimeVelocityBrushTipPointCore(
-                            strokeVisual,
-                            strokeId,
-                            interpolatedPoint,
-                            rawPressure,
-                            eventSpeed,
-                            pointDt,
-                            false,
-                            false);
-                    }
-                    UpdateTouchInterpolationState(state, point);
-                    state.LastTouchInputTimestampTicks = touchInputTimestampTicks;
+                    appended |= TryAppendRealtimeVelocityBrushTipPointCore(
+                        strokeVisual,
+                        strokeId,
+                        p,
+                        rawPressure);
                 }
-                else
-                {
-                    foreach (var p in InterpolateTouchPoints(state, point))
-                    {
-                        appended |= TryAppendRealtimeVelocityBrushTipPointCore(
-                            strokeVisual,
-                            strokeId,
-                            p,
-                            rawPressure);
-                    }
-                    UpdateTouchInterpolationState(state, point);
-                }
+                UpdateTouchInterpolationState(state, point);
                 return appended;
             }
             finally
@@ -1140,6 +1101,13 @@ namespace Ink_Canvas
         /// </remarks>
         private void MainWindow_TouchDown(object sender, TouchEventArgs e)
         {
+            if (IsBoardRoamingMode) return;
+            if (_canvasGestureOwnsTouchInput)
+            {
+                e.Handled = true;
+                return;
+            }
+
             // 视频展台特殊模式：所有触摸交给 VideoPresenterSpecialModeContainer 的 Manipulation 处理，
             // 不进入下面的 EditingMode 切换逻辑（避免把 Ink 切到 None 干扰预览绘制）。
             if (_isVideoPresenterSpecialMode) return;
@@ -1199,14 +1167,19 @@ namespace Ink_Canvas
         /// </remarks>
         private void MainWindow_StylusDown(object sender, StylusDownEventArgs e)
         {
+            if (IsBoardRoamingMode) return;
             if (inkCanvas?.EditingMode == InkCanvasEditingMode.Select) return;
             if (IsTouchStylusDevice(e.StylusDevice))
                 return;
+            if (_canvasGestureOwnsTouchInput)
+            {
+                e.Handled = true;
+                return;
+            }
 
             // 检查手写笔点击是否发生在浮动栏区域，如果是则允许事件传播到浮动栏按钮
             var stylusPoint = e.GetPosition(this);
-            var floatingBarBounds = ViewboxFloatingBar.TransformToAncestor(this).TransformBounds(
-                new Rect(0, 0, ViewboxFloatingBar.ActualWidth, ViewboxFloatingBar.ActualHeight));
+            var floatingBarBounds = GetFloatingBarBoundsInMainWindow();
 
             // 如果手写笔点击发生在浮动栏区域，不阻止事件传播，让浮动栏按钮能够接收手写笔事件
             if (floatingBarBounds.Contains(stylusPoint))
@@ -1336,9 +1309,15 @@ namespace Ink_Canvas
         /// </remarks>
         private async void MainWindow_StylusUp(object sender, StylusEventArgs e)
         {
+            if (IsBoardRoamingMode) return;
             if (inkCanvas?.EditingMode == InkCanvasEditingMode.Select) return;
             if (IsTouchStylusDevice(e.StylusDevice))
                 return;
+            if (_canvasGestureOwnsTouchInput)
+            {
+                e.Handled = true;
+                return;
+            }
 
             var stylusId = e.StylusDevice.Id;
             if (_activeRealtimeStylusStrokeIds.Contains(stylusId))
@@ -1390,6 +1369,7 @@ namespace Ink_Canvas
             {
                 // 重置触摸状态
                 isTouchDown = false;
+                inkCanvas.ReleaseStylusCapture();
                 ViewboxFloatingBar.IsHitTestVisible = true;
                 BlackboardUIGridForInkReplay.IsHitTestVisible = true;
 
@@ -1507,11 +1487,17 @@ namespace Ink_Canvas
         /// </remarks>
         private void MainWindow_StylusMove(object sender, StylusEventArgs e)
         {
+            if (IsBoardRoamingMode) return;
             try
             {
                 if (inkCanvas?.EditingMode == InkCanvasEditingMode.Select) return;
             if (IsTouchStylusDevice(e.StylusDevice))
                     return;
+                if (_canvasGestureOwnsTouchInput)
+                {
+                    e.Handled = true;
+                    return;
+                }
 
                 if (drawingShapeMode != 0)
                 {
@@ -1791,6 +1777,14 @@ namespace Ink_Canvas
         /// </remarks>
         private void Main_Grid_TouchDown(object sender, TouchEventArgs e)
         {
+            if (IsBoardRoamingMode) return;
+            if (_canvasGestureOwnsTouchInput || _activeRealtimeTouchStrokeIds.Contains(e.TouchDevice.Id)
+                || _activeTouchStrokeIds.Contains(e.TouchDevice.Id))
+            {
+                e.Handled = true;
+                return;
+            }
+
             // 视频展台特殊模式：不在此处切换 EditingMode，
             // PreviewTouchDown 已临时切到 None 抑制 InkCanvas 框选/绘制；
             // 这里再切会覆盖 None → Ink，导致特殊模式下仍画出墨迹（Q7 真正根因）。
@@ -1801,8 +1795,7 @@ namespace Ink_Canvas
 
             // 检查触摸是否发生在浮动栏区域，如果是则允许事件传播到浮动栏按钮
             var touchPoint = e.GetTouchPoint(this);
-            var floatingBarBounds = ViewboxFloatingBar.TransformToAncestor(this).TransformBounds(
-                new Rect(0, 0, ViewboxFloatingBar.ActualWidth, ViewboxFloatingBar.ActualHeight));
+            var floatingBarBounds = GetFloatingBarBoundsInMainWindow();
 
             // 如果触摸发生在浮动栏区域，不阻止事件传播，让浮动栏按钮能够接收触摸事件
             if (inkCanvas?.EditingMode == InkCanvasEditingMode.Select) return;
@@ -1905,9 +1898,18 @@ namespace Ink_Canvas
         /// </remarks>
         private void InkCanvas_PreviewTouchDown(object sender, TouchEventArgs e)
         {
+            if (IsBoardRoamingMode)
+            {
+                e.Handled = true;
+                BeginBoardRoamingContact(e.TouchDevice.Id, e.GetTouchPoint(inkCanvas).Position);
+                inkCanvas.CaptureTouch(e.TouchDevice);
+                ViewboxFloatingBar.IsHitTestVisible = false;
+                BlackboardUIGridForInkReplay.IsHitTestVisible = false;
+                return;
+            }
+
             var touchPointForBar = e.GetTouchPoint(this);
-            var floatingBarBounds = ViewboxFloatingBar.TransformToAncestor(this).TransformBounds(
-                new Rect(0, 0, ViewboxFloatingBar.ActualWidth, ViewboxFloatingBar.ActualHeight));
+            var floatingBarBounds = GetFloatingBarBoundsInMainWindow();
             if (floatingBarBounds.Contains(touchPointForBar.Position))
                 return;
 
@@ -1954,6 +1956,12 @@ namespace Ink_Canvas
 
                 // 多指书写开启且当前是可书写模式：与普通模式一致，落到下方的通用手写采集路径，
                 // 由通用逻辑为每个触点建立独立 StrokeVisual（双指同时写字），双指不再接管预览手势。
+                // 若之前因手势或异常被临时切为 None 且手指已抬起，在此自动纠正恢复
+                if (dec.Count == 0 && inkCanvas != null && inkCanvas.EditingMode == InkCanvasEditingMode.None && drawingShapeMode == 0 && !_isBoothMouseDragging)
+                {
+                    RestoreBoothInkEditingMode("touch-down-autofix");
+                }
+
                 // 此分支不 return，也不设 e.Handled（否则会阻断 Manipulation 提升）。
                 bool boothCollectTouchInk = MultiTouchWritingEnabled
                     && inkCanvas != null
@@ -1980,6 +1988,12 @@ namespace Ink_Canvas
                         {
                             inkCanvas.EditingMode = InkCanvasEditingMode.None;
                         }
+                        if (inkCanvas != null)
+                        {
+                            // 第二指落下立即恢复 Manipulation，确保双指手势能准时接管平移与缩放，墨迹正常跟随
+                            inkCanvas.IsManipulationEnabled = true;
+                            _hasStoredInkCanvasManipulationStateForTouchInk = false;
+                        }
                     }
                     else if (inkCanvas != null
                         && inkCanvas.EditingMode != InkCanvasEditingMode.Ink
@@ -1994,6 +2008,15 @@ namespace Ink_Canvas
                             _boothTouchSavedInkEditingMode = inkCanvas.EditingMode;
                         }
                         inkCanvas.EditingMode = InkCanvasEditingMode.None;
+                    }
+                    else if (inkCanvas != null
+                        && (inkCanvas.EditingMode == InkCanvasEditingMode.Ink
+                            || inkCanvas.EditingMode == InkCanvasEditingMode.EraseByPoint
+                            || inkCanvas.EditingMode == InkCanvasEditingMode.EraseByStroke))
+                    {
+                        // 展台画笔/橡皮擦模式：必须保持 IsManipulationEnabled 开启，不调用 BeginTouchInkInput()。
+                        // 否则第一指触摸不会被 WPF ManipulationProcessor 追踪，
+                        // 导致随后第二指落下时手势识别器只能识别到单指，双指缩放和移动完全失效。
                     }
                     // 不设置 e.Handled = true，让 WPF 把触摸提升为 Manipulation 事件
                     return;
@@ -2013,15 +2036,19 @@ namespace Ink_Canvas
                 return;
             }
 
+            if (TrackCanvasGestureTouchDown(e)) return;
+
             if ((inkCanvas.EditingMode == InkCanvasEditingMode.EraseByPoint || inkCanvas.EditingMode == InkCanvasEditingMode.Select
                  || inkCanvas.EditingMode == InkCanvasEditingMode.EraseByStroke)
                 && !isPalmEraserActive)
             {
+                TryStartCanvasGesture(e);
                 return;
             }
 
             if (drawingShapeMode != 0)
             {
+                if (TryStartCanvasGesture(e)) return;
                 inkCanvas.EditingMode = InkCanvasEditingMode.None;
                 SetCursorBasedOnEditingMode(inkCanvas);
                 inkCanvas.CaptureTouch(e.TouchDevice);
@@ -2071,7 +2098,12 @@ namespace Ink_Canvas
                 return;
             }
 
-            if (TryHandlePalmTouch(e, true)) return;
+            if (TryHandlePalmTouch(e, true))
+            {
+                TryStartCanvasGesture(e);
+                return;
+            }
+            if (TryStartCanvasGesture(e)) return;
 
             if (ShouldUseRealtimeVelocityBrushTipForTouch()
                 && inkCanvas.EditingMode != InkCanvasEditingMode.EraseByPoint
@@ -2089,7 +2121,7 @@ namespace Ink_Canvas
                     InitializeRealtimeBrushTipStateFromPoint(touchId, p);
                     var sv = GetStrokeVisual(touchId);
                     RealtimeInkPerformanceMonitor.BeginStroke(sv, RealtimeInkInputKind.TouchVelocity);
-                    TryAppendRealtimeVelocityBrushTipInterpolatedPoints(sv, touchId, p);
+                    TryAppendRealtimeVelocityBrushTipSample(sv, touchId, p, 0.5f, Stopwatch.GetTimestamp());
                     RealtimeInkFrameScheduler.RequestRedraw(sv);
                 }
                 catch (Exception ex)
@@ -2114,7 +2146,7 @@ namespace Ink_Canvas
                     CancelPauseStraightenTimer(touchId);
                     var sv = GetStrokeVisual(touchId);
                     RealtimeInkPerformanceMonitor.BeginStroke(sv, RealtimeInkInputKind.TouchInterpolated);
-                    AppendInterpolatedTouchPoints(sv, touchId, p);
+                    AppendTouchSample(sv, touchId, p);
                     RealtimeInkFrameScheduler.RequestRedraw(sv);
                 }
                 catch (Exception ex)
@@ -2148,7 +2180,8 @@ namespace Ink_Canvas
                         {
                             Dispatcher.Invoke(() =>
                             {
-                                if (dec.Count > 1 && inkCanvas.EditingMode == InkCanvasEditingMode.Ink)
+                                if (!IsCanvasGestureManipulationSuppressed && dec.Count > 1
+                                    && inkCanvas.EditingMode == InkCanvasEditingMode.Ink)
                                     inkCanvas.EditingMode = InkCanvasEditingMode.None;
                                 isMultiTouchTimerActive = false;
                             });
@@ -2177,16 +2210,53 @@ namespace Ink_Canvas
         /// </remarks>
         private void InkCanvas_PreviewTouchMove(object sender, TouchEventArgs e)
         {
+            if (IsBoardRoamingMode)
+            {
+                MoveBoardRoamingContact(e.TouchDevice.Id, e.GetTouchPoint(inkCanvas).Position);
+                e.Handled = true;
+                return;
+            }
+
+            if (TryHandleCanvasGestureTouchMove(e)) return;
             if (TryHandlePalmTouch(e, false)) return;
 
             var touchId = e.TouchDevice.Id;
             if (_activeRealtimeTouchStrokeIds.Contains(touchId))
             {
+                if (!StrokeVisualList.TryGetValue(touchId, out var sv)) return;
                 try
                 {
-                    var p = e.GetTouchPoint(inkCanvas).Position;
-                    var sv = GetStrokeVisual(touchId);
-                    if (TryAppendRealtimeVelocityBrushTipInterpolatedPoints(sv, touchId, p))
+                    // WPF may coalesce several hardware samples into one TouchMove event.
+                    // Replay those historical points before the current point instead of
+                    // throwing away the path between the previous and current event.
+                    var points = EnumerateTouchMovePoints(
+                        e.GetIntermediateTouchPoints(inkCanvas)?.Select(point => point.Position),
+                        e.GetTouchPoint(inkCanvas).Position).ToList();
+
+                    var state = _realtimeBrushTipStates.TryGetValue(touchId, out var brushTipState)
+                        ? brushTipState
+                        : null;
+                    var previousTimestampTicks = state?.LastTouchInputTimestampTicks ?? 0L;
+                    var currentTimestampTicks = Stopwatch.GetTimestamp();
+                    var elapsedTicks = previousTimestampTicks > 0
+                        ? Math.Max(points.Count, currentTimestampTicks - previousTimestampTicks)
+                        : 0L;
+                    var appended = false;
+
+                    for (var i = 0; i < points.Count; i++)
+                    {
+                        // Intermediate TouchPoint does not expose an individual timestamp.
+                        // Distribute the event's elapsed time evenly across the recovered samples
+                        // so per-sample speed and speed-derived pressure use a reasonable share of the event interval.
+                        long sampleTimestampTicks = previousTimestampTicks > 0
+                            ? previousTimestampTicks + (long)(elapsedTicks * ((i + 1d) / points.Count))
+                            : currentTimestampTicks;
+
+                        appended |= TryAppendRealtimeVelocityBrushTipSample(
+                            sv, touchId, points[i], 0.5f, sampleTimestampTicks);
+                    }
+
+                    if (appended)
                         RealtimeInkFrameScheduler.RequestRedraw(sv);
                 }
                 catch (Exception ex)
@@ -2198,12 +2268,14 @@ namespace Ink_Canvas
 
             if (_activeTouchStrokeIds.Contains(touchId))
             {
-                StrokeVisual sv = null;
+                if (!StrokeVisualList.TryGetValue(touchId, out var sv)) return;
                 try
                 {
-                    var p = e.GetTouchPoint(inkCanvas).Position;
-                    sv = GetStrokeVisual(touchId);
-                    AppendInterpolatedTouchPoints(sv, touchId, p);
+                    var points = EnumerateTouchMovePoints(
+                        e.GetIntermediateTouchPoints(inkCanvas)?.Select(point => point.Position),
+                        e.GetTouchPoint(inkCanvas).Position);
+                    foreach (var point in points)
+                        AppendTouchSample(sv, touchId, point);
                     RealtimeInkFrameScheduler.RequestRedraw(sv);
                 }
                 catch (Exception ex)
@@ -2241,6 +2313,20 @@ namespace Ink_Canvas
             // 保证 _boothDownTouchIds 与真实手指状态始终一致
             _boothDownTouchIds.Remove(e.TouchDevice.Id);
 
+            if (IsBoardRoamingMode)
+            {
+                EndBoardRoamingContact(e.TouchDevice.Id);
+                inkCanvas.ReleaseTouchCapture(e.TouchDevice);
+                if (_boardRoamingContactIds.Count == 0)
+                {
+                    ViewboxFloatingBar.IsHitTestVisible = true;
+                    BlackboardUIGridForInkReplay.IsHitTestVisible = true;
+                }
+                e.Handled = true;
+                return;
+            }
+
+            if (TryHandleCanvasGestureTouchUp(e)) return;
             if (FinishPalmTouch(e)) return;
 
             // 视频展台特殊模式：所有手指抬起后恢复用户原本的 EditingMode
@@ -2251,6 +2337,11 @@ namespace Ink_Canvas
                 CommitManualTouchStroke(e.TouchDevice.Id);
 
                 dec.Remove(e.TouchDevice.Id);
+                _boothLastStrokeEndTime = DateTime.UtcNow;
+                if (dec.Count == 0)
+                {
+                    EndTouchInkInputIfIdle();
+                }
 
                 if (drawingShapeMode != 0 && dec.Count == 0)
                 {
@@ -2286,6 +2377,11 @@ namespace Ink_Canvas
                 {
                     // 恢复触摸前保存的 EditingMode（失败时保证不会把画布留在 None）
                     RestoreBoothInkEditingMode("touch-up");
+                }
+                else if (dec.Count <= 1 && _boothTouchSavedInkEditingMode.HasValue)
+                {
+                    // 兜底防御：若只剩 1 根手指（不再处于多指手势中），且有保存的模式，安全恢复，避免多指手势抬手丢包导致残留 None
+                    RestoreBoothInkEditingMode("touch-up-single-fallback");
                 }
                 // 仍然执行常规清理（释放触摸捕获、恢复浮动栏可见性等）
                 inkCanvas?.ReleaseAllTouchCaptures();
@@ -2438,6 +2534,20 @@ namespace Ink_Canvas
         /// </remarks>
         private void InkCanvas_ManipulationStarting(object sender, ManipulationStartingEventArgs e)
         {
+            if (IsBoardRoamingMode)
+            {
+                e.Mode = ManipulationModes.Translate;
+                e.ManipulationContainer = InkCanvasGridForInkReplay;
+                e.Handled = true;
+                return;
+            }
+
+            if (IsCanvasGestureManipulationSuppressed)
+            {
+                e.Handled = true;
+                return;
+            }
+
             // 插件画布手势（如 PDF 阅读器双指缩放/平移）：优先让插件声明手势模式。
             if (_pluginCanvasGestureHandler != null && (e.Manipulators?.Count() ?? 0) >= 2)
             {
@@ -2455,7 +2565,13 @@ namespace Ink_Canvas
         /// <remarks>
         /// 空方法，预留用于处理InkCanvas的操作惯性开始事件
         /// </remarks>
-        private void InkCanvas_ManipulationInertiaStarting(object sender, ManipulationInertiaStartingEventArgs e) { }
+        private void InkCanvas_ManipulationInertiaStarting(object sender, ManipulationInertiaStartingEventArgs e)
+        {
+            if (!IsBoardRoamingMode && !IsCanvasGestureManipulationSuppressed) return;
+            if (Manipulation.IsManipulationActive(inkCanvas))
+                Manipulation.CompleteManipulation(inkCanvas);
+            e.Handled = true;
+        }
 
         /// <summary>
         /// 主网格的操作完成事件处理方法
@@ -2471,12 +2587,29 @@ namespace Ink_Canvas
         /// </remarks>
         private void Main_Grid_ManipulationCompleted(object sender, ManipulationCompletedEventArgs e)
         {
-            // 视频展台特殊模式：不在此处恢复 EditingMode，
-            // PreviewTouchUp 已经在所有手指抬起后恢复用户原本的模式
+            if (IsBoardRoamingMode)
+            {
+                // 漫游由原始触点独占，旧手势结束事件不能结束当前触点的拖动。
+                e.Handled = true;
+                return;
+            }
+
+            // 视频展台特殊模式：手势操纵结束，清空触点记账并确保恢复用户原本的编辑模式，
+            // 绝不允许由于 WPF Manipulation 截断 TouchUp 导致 EditingMode 永久锁死在 None。
             if (_isVideoPresenterSpecialMode)
             {
-                // 操纵会话结束 = 手指已全部抬起，清空触点记账，避免残留影响后续判定
                 _boothDownTouchIds.Clear();
+                if (dec.Count > 0)
+                {
+                    dec.Clear();
+                }
+                RestoreBoothInkEditingMode("manipulation-completed");
+                return;
+            }
+
+            if (IsCanvasGestureManipulationSuppressed)
+            {
+                e.Handled = true;
                 return;
             }
 
@@ -2539,6 +2672,13 @@ namespace Ink_Canvas
         /// </remarks>
         private void Main_Grid_ManipulationDelta(object sender, ManipulationDeltaEventArgs e)
         {
+            if (IsBoardRoamingMode)
+            {
+                // 不接管上一轮多指手势的增量，避免与 PreviewTouch/Stylus 平移叠加。
+                e.Handled = true;
+                return;
+            }
+
             // 视频展台特殊模式：
             //   - 单指（笔模式）：在预览画面上绘制墨迹批注，走正常墨迹绘制路径，不拦截
             //   - 双指（任意模式）：用于拖动/缩放预览画面（画面与墨迹同步变换）
@@ -2570,15 +2710,6 @@ namespace Ink_Canvas
                 return;
             }
 
-            if (IsBoardRoamingMode
-                && (_boardRoamingContacts.Count > 0
-                    || _isBoardRoamingTwoFingerGesture
-                    || (e.Manipulators?.Count() ?? 0) != 1))
-            {
-                e.Handled = true;
-                return;
-            }
-
             // 插件画布手势（如 PDF 阅读器双指缩放/平移）：双指一律优先转发。
             // 插件返回 true 表示已接管，宿主跳过默认的墨迹/画布变换。
             if (_pluginCanvasGestureHandler != null && (e.Manipulators?.Count() ?? 0) >= 2)
@@ -2588,6 +2719,12 @@ namespace Ink_Canvas
                     e.Handled = true;
                     return;
                 }
+            }
+
+            if (IsCanvasGestureManipulationSuppressed)
+            {
+                e.Handled = true;
+                return;
             }
 
             if (inkCanvas.EditingMode == InkCanvasEditingMode.EraseByPoint)
@@ -2639,101 +2776,82 @@ namespace Ink_Canvas
                     m.ScaleAt(scale.X, scale.Y, center.X, center.Y); // 缩放
                 }
 
-                var strokes = inkCanvas.GetSelectedStrokes();
-                if (strokes.Count != 0)
+                ApplyCanvasGestureTransformation(m, md.Scale, enableZoom);
+            }
+        }
+
+        private void ApplyCanvasGestureTransformation(Matrix matrix, Vector scale, bool enableZoom,
+            StrokeCollection selectedStrokes = null)
+        {
+            var selection = selectedStrokes ?? inkCanvas.GetSelectedStrokes();
+            var strokes = selection.Count > 0 ? selection : inkCanvas.Strokes;
+            foreach (var stroke in strokes)
+            {
+                stroke.Transform(matrix, false);
+                if (!enableZoom) continue;
+                try
                 {
-                    foreach (var stroke in strokes)
-                    {
-                        stroke.Transform(m, false);
-
-                        foreach (var circle in circles)
-                            if (stroke == circle.Stroke)
-                            {
-                                circle.R = GetDistance(circle.Stroke.StylusPoints[0].ToPoint(),
-                                    circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].ToPoint()) / 2;
-                                circle.Centroid = new Point(
-                                    (circle.Stroke.StylusPoints[0].X +
-                                     circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].X) / 2,
-                                    (circle.Stroke.StylusPoints[0].Y +
-                                     circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].Y) / 2);
-                                break;
-                            }
-
-                        if (!enableZoom) continue;
-                        try
-                        {
-                            stroke.DrawingAttributes.Width *= md.Scale.X;
-                            stroke.DrawingAttributes.Height *= md.Scale.Y;
-                        }
-                        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-                    }
+                    stroke.DrawingAttributes.Width *= scale.X;
+                    stroke.DrawingAttributes.Height *= scale.Y;
                 }
-                else
-                {
-                    if (enableZoom)
-                    {
-                        foreach (var stroke in inkCanvas.Strokes)
-                        {
-                            stroke.Transform(m, false);
-                            try
-                            {
-                                stroke.DrawingAttributes.Width *= md.Scale.X;
-                                stroke.DrawingAttributes.Height *= md.Scale.Y;
-                            }
-                            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-                        }
-
-                        // 同时变换画布上的图片元素
-                        TransformCanvasImages(m);
-                    }
-                    else
-                    {
-                        foreach (var stroke in inkCanvas.Strokes) stroke.Transform(m, false);
-
-                        // 同时变换画布上的图片元素
-                        TransformCanvasImages(m);
-                    }
-
-                    foreach (var circle in circles)
-                    {
-                        circle.R = GetDistance(circle.Stroke.StylusPoints[0].ToPoint(),
-                            circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].ToPoint()) / 2;
-                        circle.Centroid = new Point(
-                            (circle.Stroke.StylusPoints[0].X +
-                             circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].X) / 2,
-                            (circle.Stroke.StylusPoints[0].Y +
-                             circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].Y) / 2
-                        );
-                    }
-                }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+            }
+            if (selection.Count == 0) TransformCanvasImages(matrix);
+            foreach (var circle in circles)
+            {
+                if (!strokes.Contains(circle.Stroke)) continue;
+                circle.R = GetDistance(circle.Stroke.StylusPoints[0].ToPoint(),
+                    circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].ToPoint()) / 2;
+                circle.Centroid = new Point(
+                    (circle.Stroke.StylusPoints[0].X + circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].X) / 2,
+                    (circle.Stroke.StylusPoints[0].Y + circle.Stroke.StylusPoints[circle.Stroke.StylusPoints.Count / 2].Y) / 2);
             }
         }
 
         /// <summary>
-        /// 变换画布上的图片元素，使其与墨迹同步移动
+        /// 按画布坐标变换图片和媒体元素，与墨迹同步平移、缩放和旋转。
         /// </summary>
         private void TransformCanvasImages(Matrix matrix)
         {
             try
             {
-                // 遍历inkCanvas的所有子元素，找到图片元素
                 for (int i = inkCanvas.Children.Count - 1; i >= 0; i--)
                 {
                     var child = inkCanvas.Children[i];
+                    if (child is not FrameworkElement element
+                        || (child is not Image && child is not MediaElement && child is not CanvasMediaControl)) continue;
+                    try
+                    {
+                        // 画布增量换算到元素的渲染原点，保留此前的平移、缩放和旋转。
+                        var origin = VisualTreeHelper.GetOffset(element) + new Vector(
+                            element.RenderTransformOrigin.X * element.ActualWidth,
+                            element.RenderTransformOrigin.Y * element.ActualHeight);
+                        var delta = Matrix.Identity;
+                        delta.Translate(origin.X, origin.Y);
+                        delta.Append(matrix);
+                        delta.Translate(-origin.X, -origin.Y);
 
-                    if (child is Image image)
-                    {
-                        // 应用矩阵变换到图片
-                        ApplyMatrixTransformToImage(image, matrix);
+                        // 保留编辑工具使用的变换节点；克隆避免改动共享或冻结的变换。
+                        var original = element.RenderTransform;
+                        var group = original is TransformGroup existing ? existing.CloneCurrentValue() : new TransformGroup();
+                        if (original != null && original is not TransformGroup)
+                            group.Children.Add(original.CloneCurrentValue());
+                        // 合并末尾增量，避免每个输入帧都增长变换列表。
+                        if (group.Children.Count > 0 && group.Children[group.Children.Count - 1] is MatrixTransform tail)
+                        {
+                            var combined = tail.Matrix;
+                            combined.Append(delta);
+                            tail.Matrix = combined;
+                        }
+                        else
+                        {
+                            group.Children.Add(new MatrixTransform(delta));
+                        }
+                        element.SetCurrentValue(UIElement.RenderTransformProperty, group);
                     }
-                    else if (child is MediaElement mediaElement)
+                    catch (Exception ex)
                     {
-                        // 对媒体元素也应用变换
-                        ApplyMatrixTransformToMediaElement(mediaElement, matrix);
-                    }
-                    else if (child is CanvasMediaControl mediaControl)
-                    {
-                        ApplyMatrixTransformToCanvasMediaControl(mediaControl, matrix);
+                        LogHelper.WriteLogToFile($"变换画布元素失败 ({element.GetType().Name}): {ex.Message}", LogHelper.LogType.Error);
                     }
                 }
             }
@@ -2743,71 +2861,5 @@ namespace Ink_Canvas
             }
         }
 
-        /// <summary>
-        /// 对图片应用矩阵变换
-        /// </summary>
-        private void ApplyMatrixTransformToImage(Image image, Matrix matrix)
-        {
-            try
-            {
-                // 获取图片的RenderTransform，如果不存在则创建新的TransformGroup
-                if (!(image.RenderTransform is TransformGroup transformGroup))
-                {
-                    transformGroup = new TransformGroup();
-                    image.RenderTransform = transformGroup;
-                }
-
-                // 创建新的MatrixTransform并添加到变换组
-                var matrixTransform = new MatrixTransform(matrix);
-                transformGroup.Children.Add(matrixTransform);
-            }
-            catch (Exception ex)
-            {
-                LogHelper.WriteLogToFile($"应用图片变换失败: {ex.Message}", LogHelper.LogType.Error);
-            }
-        }
-
-        /// <summary>
-        /// 对媒体元素应用矩阵变换
-        /// </summary>
-        private void ApplyMatrixTransformToMediaElement(MediaElement mediaElement, Matrix matrix)
-        {
-            try
-            {
-                // 获取媒体元素的RenderTransform，如果不存在则创建新的TransformGroup
-                if (!(mediaElement.RenderTransform is TransformGroup transformGroup))
-                {
-                    transformGroup = new TransformGroup();
-                    mediaElement.RenderTransform = transformGroup;
-                }
-
-                // 创建新的MatrixTransform并添加到变换组
-                var matrixTransform = new MatrixTransform(matrix);
-                transformGroup.Children.Add(matrixTransform);
-            }
-            catch (Exception ex)
-            {
-                LogHelper.WriteLogToFile($"应用媒体元素变换失败: {ex.Message}", LogHelper.LogType.Error);
-            }
-        }
-
-        private void ApplyMatrixTransformToCanvasMediaControl(CanvasMediaControl mediaControl, Matrix matrix)
-        {
-            try
-            {
-                if (!(mediaControl.RenderTransform is TransformGroup transformGroup))
-                {
-                    transformGroup = new TransformGroup();
-                    mediaControl.RenderTransform = transformGroup;
-                }
-
-                var matrixTransform = new MatrixTransform(matrix);
-                transformGroup.Children.Add(matrixTransform);
-            }
-            catch (Exception ex)
-            {
-                LogHelper.WriteLogToFile($"应用媒体控件变换失败: {ex.Message}", LogHelper.LogType.Error);
-            }
-        }
     }
 }

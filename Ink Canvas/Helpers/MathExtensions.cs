@@ -18,10 +18,16 @@ namespace Ink_Canvas.Helpers
             return value;
         }
 
+        public static float Clamp(float value, float min, float max)
+            => (float)Clamp((double)value, min, max);
+
         public static bool IsFinite(double value)
         {
             return !double.IsNaN(value) && !double.IsInfinity(value);
         }
+
+        public static bool IsFinite(float value)
+            => !float.IsNaN(value) && !float.IsInfinity(value);
 
         public static T GetLast<T>(this T[] array)
         {

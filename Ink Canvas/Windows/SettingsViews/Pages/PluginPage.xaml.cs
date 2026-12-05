@@ -7,16 +7,18 @@ using System.Windows.Media;
 
 namespace Ink_Canvas.Windows.SettingsViews.Pages
 {
-    public partial class PluginPage : iNKORE.UI.WPF.Modern.Controls.Page
+    public partial class PluginPage : Handy.SettingsPage
     {
         public PluginPage()
         {
             InitializeComponent();
             Loaded += PluginPage_Loaded;
+            Unloaded += PluginPage_Unloaded;
         }
 
         private void PluginPage_Loaded(object sender, RoutedEventArgs e)
         {
+            AttachTouchPanning();
             LoadPlugins();
         }
 

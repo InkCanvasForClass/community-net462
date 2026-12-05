@@ -13,14 +13,15 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Ink;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Linq;
 using System.Windows.Threading;
+using Ink_Canvas.SettingsHost;
+using SettingsPageBase = Ink_Canvas.Windows.SettingsViews.Handy.SettingsPage;
 
 namespace Ink_Canvas.Windows.SettingsViews.Pages
 {
-    public partial class TouchCalibrationPage : iNKORE.UI.WPF.Modern.Controls.Page
+    public partial class TouchCalibrationPage : SettingsPageBase
     {
         private static readonly DependencyProperty PreviewInkBrushProperty = DependencyProperty.Register(
             "PreviewInkBrush", typeof(Brush), typeof(TouchCalibrationPage),
@@ -40,16 +41,10 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
         private readonly TouchCalibrationSampler _nib = new(TouchCalibrationMeasure.Area);
         private readonly HashSet<long> _contacts = new();
         private readonly PalmEraserContactTracker _previewTracker = new();
-#if ICC_NATIVE_WET_INK
-        private NativePointerInputSource _native;
-#endif
         private TouchCalibrationEnvironment _environment;
         private TouchCalibrationRecord _draft;
         private int _step;
         private long? _pressId;
-#if ICC_NATIVE_WET_INK
-        private long _lastNativeTimestamp = -1;
-#endif
         private bool _invalidPress;
         private bool _endingTouch;
         private StylusPointCollection _previewPoints;
@@ -64,16 +59,16 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
         private readonly Dictionary<long, Stroke> _groupStrokes = new();
         private readonly DispatcherTimer _groupTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
         private long? _groupAnchor;
+        private bool _groupErasing;
         private bool UsesPointGrouping => _step == 4 && (_pointOnly || SimulateErase.IsChecked == true);
         private double _simulationWidth;
         private double _simulationHeight;
-        private iNKORE.UI.WPF.Modern.Controls.NavigationViewPaneDisplayMode _previousPaneMode;
 
         public TouchCalibrationPage()
         {
             InitializeComponent();
             _initialized = true;
-            SetResourceReference(PreviewInkBrushProperty, iNKORE.UI.WPF.Modern.ThemeKeys.TextFillColorPrimaryBrushKey);
+            SetResourceReference(PreviewInkBrushProperty, "PrimaryTextBrush");
             Loaded += PageLoaded;
             Unloaded += PageUnloaded;
             ReturnButton.Content = Text("CalibrationReturnSettings");
@@ -94,16 +89,8 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
             _host.LocationChanged += HostEnvironmentChanged;
             _host.DpiChanged += HostDpiChanged;
             _host.Deactivated += HostDeactivated;
-            if (_host is SettingsWindow settings)
-            {
-                _previousPaneMode = settings.NavigationViewControl.PaneDisplayMode;
-                settings.NavigationViewControl.PaneDisplayMode = iNKORE.UI.WPF.Modern.Controls.NavigationViewPaneDisplayMode.LeftMinimal;
-            }
-#if ICC_NATIVE_WET_INK
-            var dpi = VisualTreeHelper.GetDpi(_host);
-            _native = new NativePointerInputSource((HwndSource)PresentationSource.FromVisual(_host),
-                NativeSample, dpi.DpiScaleX, dpi.DpiScaleY, registerRawMouse: false);
-#endif
+            if (_host is ISettingsPageHost host)
+                host.CompactNavigationEnabled = true;
             _step = 0;
             _pointOnly = false;
             _environment = null;
@@ -118,16 +105,12 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
         private void PageUnloaded(object sender, RoutedEventArgs e)
         {
             CancelPress();
-#if ICC_NATIVE_WET_INK
-            _native?.Dispose();
-            _native = null;
-#endif
             if (_host == null) return;
             _host.LocationChanged -= HostEnvironmentChanged;
             _host.DpiChanged -= HostDpiChanged;
             _host.Deactivated -= HostDeactivated;
-            if (_host is SettingsWindow settings)
-                settings.NavigationViewControl.PaneDisplayMode = _previousPaneMode;
+            if (_host is ISettingsPageHost host)
+                host.CompactNavigationEnabled = false;
             _host = null;
         }
 
@@ -138,7 +121,7 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
         private void ReturnToSettings(object sender, RoutedEventArgs e)
         {
             CancelPress();
-            if (Window.GetWindow(this) is SettingsWindow settings) settings.NavigateToPage("AdvancedPage");
+            if (Window.GetWindow(this) is ISettingsPageHost host) host.NavigateToPage("AdvancedPage");
         }
 
         private void ContentSizeChanged(object sender, SizeChangedEventArgs e)
@@ -182,10 +165,6 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
         private bool CheckEnvironment()
         {
             if (!IsLoaded || _host == null) return true;
-#if ICC_NATIVE_WET_INK
-            var dpi = VisualTreeHelper.GetDpi(this);
-            _native?.UpdateDpi(dpi.DpiScaleX, dpi.DpiScaleY);
-#endif
             if (_environment == null) return true;
             if (_environment.Matches(TouchCalibrationDisplay.Capture(_host, _environment.Source))) return true;
             _environment = null;
@@ -233,9 +212,6 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
             }
             _pressId = id;
             _invalidPress = false;
-#if ICC_NATIVE_WET_INK
-            _lastNativeTimestamp = -1;
-#endif
             _previewTracker.Reset();
             _lastErase = null;
             _previewPoints = new StylusPointCollection();
@@ -302,12 +278,10 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
             _groupStrokes.Clear();
             _groupTracker.Reset();
             _groupAnchor = null;
+            _groupErasing = false;
             _palm.CancelPress(); _finger.CancelPress(); _nib.CancelPress();
             _contacts.Clear(); _pressId = null;
             _invalidPress = false;
-#if ICC_NATIVE_WET_INK
-            _lastNativeTimestamp = -1;
-#endif
             _previewTracker.Reset();
             _lastErase = null;
             if (_previewStroke != null) Surface.Strokes.Remove(_previewStroke);
@@ -316,55 +290,13 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
             try { Surface.ReleaseAllTouchCaptures(); }
             finally { _endingTouch = false; }
             if (ContactBox != null) ContactBox.Visibility = Visibility.Collapsed;
+            UpdateSimulationMode();
         }
-
-#if ICC_NATIVE_WET_INK
-        private bool NativeSample(NativePointerInputBatch batch)
-        {
-            if (batch.InputKind != NativeInkInputKind.Touch) return false;
-            if (_environment?.Source == "WPF") return false;
-            long id = batch.PointerId;
-            if (batch.MessageKind == NativePointerMessageKind.CaptureLost)
-            {
-                bool tracked = _contacts.Contains(id);
-                End(id, true);
-                return tracked;
-            }
-            if (batch.SamplesNewestFirst.Count == 0) return _contacts.Contains(id);
-            if (!CheckEnvironment()) return true;
-            var sample = batch.SamplesNewestFirst[0];
-            var position = _host.TranslatePoint(new Point(sample.X, sample.Y), Surface);
-            if (_step == 0) return Inside(position); // Never trace the palm itself.
-            if (batch.MessageKind == NativePointerMessageKind.Down)
-            {
-                if (!Inside(position)) return false; // Keep buttons and other chrome interactive.
-                var dpi = VisualTreeHelper.GetDpi(this);
-                Begin(id, "Pointer", position, TouchCalibrationPolicy.PixelsToDip(sample.ContactWidthPixels, dpi.DpiScaleX),
-                    TouchCalibrationPolicy.PixelsToDip(sample.ContactHeightPixels, dpi.DpiScaleY));
-            }
-            if (!_contacts.Contains(id)) return false;
-            bool canceled = (sample.Flags & NativeInkSampleFlags.Canceled) != 0;
-            if (canceled) { End(id, true); return true; }
-            var scale = VisualTreeHelper.GetDpi(this);
-            for (int i = batch.SamplesNewestFirst.Count - 1; i >= 0; i--)
-            {
-                var point = batch.SamplesNewestFirst[i];
-                if (point.TimestampMicroseconds <= _lastNativeTimestamp) continue;
-                _lastNativeTimestamp = point.TimestampMicroseconds;
-                Move(id, "Pointer", TranslatePoint(new Point(point.X, point.Y), Surface),
-                    TouchCalibrationPolicy.PixelsToDip(point.ContactWidthPixels, scale.DpiScaleX),
-                    TouchCalibrationPolicy.PixelsToDip(point.ContactHeightPixels, scale.DpiScaleY));
-            }
-            if (batch.MessageKind == NativePointerMessageKind.Up) End(id, false);
-            return true;
-        }
-
-#endif
 
         private void TouchDownSample(object sender, TouchEventArgs e)
         {
             e.Handled = true;
-            if (_step == 0 || _environment?.Source == "Pointer") return;
+            if (_step == 0) return;
             var point = e.GetTouchPoint(Surface);
             Begin(e.TouchDevice.Id, "WPF", point.Position, point.Bounds.Width, point.Bounds.Height);
             Surface.CaptureTouch(e.TouchDevice);
@@ -441,7 +373,9 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
 
         private void UpdateSimulationMode()
         {
-            if (_step == 4) Surface.EditingMode = InkCanvasEditingMode.Ink;
+            if (_step == 4)
+                Surface.EditingMode = UsesPointGrouping && _contacts.Count > 0
+                    ? InkCanvasEditingMode.None : InkCanvasEditingMode.Ink;
         }
 
         private void GroupOptionsChanged(object sender, RoutedEventArgs e)
@@ -452,16 +386,21 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
 
         private void BeginPointGroup(long id, Point position)
         {
+            // 触摸由分组预览手动采集，不能同时启用 InkCanvas 的内建采墨。
+            UpdateSimulationMode();
             _groupTracker.MinimumContacts = GroupCount.SelectedIndex + 2;
             _groupTracker.WindowMilliseconds = (int)GroupWindow.Value;
             _groupTracker.Tolerance = GroupTolerance.Value;
             _groupTracker.Width = _pointOnly ? _simulationWidth : _draft?.OutlineWidth ?? 0;
             _groupTracker.Height = _pointOnly ? _simulationHeight : _draft?.OutlineHeight ?? 0;
             _groupTracker.Down(id, position.X, position.Y, (long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency)));
-            var points = new StylusPointCollection { new StylusPoint(position.X, position.Y) };
-            var stroke = new Stroke(points, Surface.DefaultDrawingAttributes.Clone());
-            _groupStrokes[id] = stroke;
-            Surface.Strokes.Add(stroke);
+            if (!_groupErasing)
+            {
+                var points = new StylusPointCollection { new StylusPoint(position.X, position.Y) };
+                var stroke = new Stroke(points, Surface.DefaultDrawingAttributes.Clone());
+                _groupStrokes[id] = stroke;
+                Surface.Strokes.Add(stroke);
+            }
             _groupTimer.Start();
             EvaluatePointGroup();
         }
@@ -479,17 +418,18 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
         {
             if (!UsesPointGrouping || !CheckEnvironment()) return;
             _groupTracker.Evaluate((long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency)));
-            foreach (long id in _groupTracker.PalmIds.ToArray())
-            {
-                if (!_groupStrokes.TryGetValue(id, out var stroke)) continue;
-                _groupStrokes.Remove(id);
-                Surface.Strokes.Remove(stroke);
-            }
             var ids = _groupTracker.PalmIds.ToArray();
             long? anchor = ids.Length == 0 ? null : ids.Min();
             if (anchor != _groupAnchor) _lastErase = null;
             _groupAnchor = anchor;
-            if (_groupTracker.TryGetCenter(out var x, out var y)) SimulateAt(new Point(x, y));
+            if (_groupTracker.TryGetCenter(out var x, out var y))
+            {
+                // 与主画布一致：识别为手掌后，整轮触摸都不能留下笔迹。
+                _groupErasing = true;
+                foreach (var stroke in _groupStrokes.Values) Surface.Strokes.Remove(stroke);
+                _groupStrokes.Clear();
+                SimulateAt(new Point(x, y));
+            }
             else { _lastErase = null; ContactBox.Visibility = Visibility.Collapsed; }
             Status.Text = string.Format(Text("CalibrationGroupStatus"), _groupTracker.Count,
                 _groupTracker.MinimumContacts, anchor.HasValue ? Text("CalibrationGroupPalm") : Text("CalibrationGroupWriting"));
@@ -504,8 +444,13 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
             }
             _groupTracker.Up(id);
             _contacts.Remove(id);
+            UpdateSimulationMode();
             _lastErase = null; // Lifting a contact changes the centroid; do not erase the jump.
-            if (_groupTracker.Count == 0) _groupTimer.Stop();
+            if (_groupTracker.Count == 0)
+            {
+                _groupTimer.Stop();
+                _groupErasing = false;
+            }
             EvaluatePointGroup();
         }
 
