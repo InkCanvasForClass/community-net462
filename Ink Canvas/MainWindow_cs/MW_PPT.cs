@@ -1,4 +1,5 @@
 using Ink_Canvas.Helpers;
+using Ink_Canvas.Helpers.CustomLinkage;
 using Ink_Canvas.WorkflowAutomation;
 using InkCanvasLinkage.Core;
 using Ink_Canvas.ViewModels;
@@ -169,7 +170,13 @@ namespace Ink_Canvas
         /// PPT链接管理器，用于管理与PowerPoint的连接和事件处理。
         /// </summary>
         public PresentationLinkViewModel PresentationLink { get; private set; }
+        private IPresentationLinkSource _powerPointLinkSource;
+        private CustomPresentationLinkSource _customLinkSource;
+        private PPTLinkMode _powerPointLinkMode;
         private Guid _inkPresentationSessionId;
+        private bool _pptInkShowActive;
+        private StrokeCollection _unlocatedPPTStrokes;
+        private Task _pptInkSaveTask = Task.CompletedTask;
 
         /// <summary>
         /// PPT墨迹管理器，用于管理PowerPoint幻灯片上的墨迹。
@@ -211,6 +218,7 @@ namespace Ink_Canvas
         public void InitializePPTManagers(IPresentationLinkSource source = null)
         {
             if (source != null && ReferenceEquals(source, PresentationLink?.Source)) return;
+            if (source == null && PresentationLink?.Source is FirstConnectedPresentationLinkSource) return;
             try
             {
                 // 初始化长按定时器
@@ -223,6 +231,8 @@ namespace Ink_Canvas
                 try
                 {
                     SaveCurrentPPTInk();
+                    _exitPPTModeAfterDisconnectTimer?.Stop();
+                    _exitPPTModeAfterDisconnectTimer = null;
                     try
                     {
                         // Detaching drops the old source's end events, so restore its UI explicitly.
@@ -261,7 +271,12 @@ namespace Ink_Canvas
                     }
                     _inkPresentationSessionId = Guid.Empty;
                     try { CancelPresentationNotifications(); }
-                    finally { PresentationLink.ReleaseSource(); }
+                    finally
+                    {
+                        PresentationLink.ReleaseSource();
+                        _powerPointLinkSource = null;
+                        _customLinkSource = null;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -277,20 +292,7 @@ namespace Ink_Canvas
                     LogHelper.WriteLogToFile($"清理 Interop 状态异常: {ex}", LogHelper.LogType.Warning);
                 }
 
-                if (source == null && Settings.PowerPointSettings.PPTLinkMode == PPTLinkMode.Agent)
-                    VstoRegistrationHelper.EnsureRegistered();
-                PresentationLink.InitializeSource(
-                    (PresentationLinkMode)Settings.PowerPointSettings.PPTLinkMode,
-                    new PresentationLinkOptions
-                    {
-                        SupportWps = Settings.PowerPointSettings.IsSupportWPS,
-                        SkipAnimations = Settings.PowerPointSettings.SkipAnimationsWhenGoNext,
-                        DebugProbeEnabled = Settings.Advanced.IsPPTComDebugProbeEnabled,
-                        Log = (message, level) => LogHelper.WriteLogToFile(message,
-                            level == PresentationLogLevel.Error ? LogHelper.LogType.Error :
-                            level == PresentationLogLevel.Warning ? LogHelper.LogType.Warning : LogHelper.LogType.Trace)
-                    }, source);
-                ApplyPresentationLinkSettings();
+                PresentationLink.InitializeSource(source ?? new FirstConnectedPresentationLinkSource(LogPresentationLink));
 
                 _singlePPTInkManager?.Dispose();
                 _singlePPTInkManager = new PPTInkManager();
@@ -299,12 +301,7 @@ namespace Ink_Canvas
 
                 // 初始化UI管理器
                 _pptUIManager = new PPTUIManager(this);
-                _pptUIManager.PPTSButtonsOption = Settings.PowerPointSettings.PPTSButtonsOption;
-                _pptUIManager.PPTBButtonsOption = Settings.PowerPointSettings.PPTBButtonsOption;
-                _pptUIManager.PPTLSButtonPosition = Settings.PowerPointSettings.PPTLSButtonPosition;
-                _pptUIManager.PPTRSButtonPosition = Settings.PowerPointSettings.PPTRSButtonPosition;
-                _pptUIManager.PPTLBButtonPosition = Settings.PowerPointSettings.PPTLBButtonPosition;
-                _pptUIManager.PPTRBButtonPosition = Settings.PowerPointSettings.PPTRBButtonPosition;
+                UpdatePPTUIManagerSettings();
 
                 LogHelper.WriteLogToFile("PPT管理器初始化完成", LogHelper.LogType.Event);
             }
@@ -314,63 +311,57 @@ namespace Ink_Canvas
             }
         }
 
-        /// <summary>
-        /// 启动PPT监控：当PowerPoint支持功能启用时，启动PPT管理器的监控功能。
-        /// </summary>
-        /// <remarks>
-        /// 只有当Settings.PowerPointSettings.PowerPointSupport为true时才会启动监控，并记录启动事件日志。
-        /// </remarks>
         public void StartPPTMonitoring()
         {
-            if (Settings.PowerPointSettings.PowerPointSupport)
+            var settings = Settings.PowerPointSettings;
+            if (PresentationLink?.Source == null && (settings.PowerPointSupport || settings.CustomLinkageEnabled))
+                InitializePPTManagers();
+            if (PresentationLink?.Source is not FirstConnectedPresentationLinkSource sources)
             {
-                PresentationLink?.StartMonitoring();
-                LogHelper.WriteLogToFile("PPT监控已启动", LogHelper.LogType.Event);
+                if (settings.PowerPointSupport || settings.CustomLinkageEnabled) PresentationLink?.StartMonitoring();
+                return;
             }
-        }
 
-        /// <summary>
-        /// 停止 PowerPoint 相关的监控：停止并清除用于延迟退出 PPT 模式的定时器，并停止 PPT 管理器的监控，同时记录事件日志。
-        /// </summary>
-        public void StopPPTMonitoring()
-        {
-            SaveCurrentPPTInk();
+            if (!settings.PowerPointSupport) _powerPointLinkSource = null;
+            else if (_powerPointLinkSource == null || _powerPointLinkMode != settings.PPTLinkMode)
+            {
+                try
+                {
+                    if (settings.PPTLinkMode == PPTLinkMode.Agent && !VstoRegistrationHelper.EnsureRegistered())
+                        LogHelper.WriteLogToFile("VSTO 插件注册失败，Agent 模式可能无法正常工作", LogHelper.LogType.Warning);
+                    _powerPointLinkSource = PresentationLinkSourceFactory.Create((PresentationLinkMode)settings.PPTLinkMode,
+                        new PresentationLinkOptions
+                        {
+                            SupportWps = settings.IsSupportWPS,
+                            SkipAnimations = settings.SkipAnimationsWhenGoNext,
+                            DebugProbeEnabled = Settings.Advanced.IsPPTComDebugProbeEnabled,
+                            Log = LogPresentationLink
+                        });
+                    _powerPointLinkMode = settings.PPTLinkMode;
+                }
+                catch (Exception ex) { LogPresentationLink(ex.ToString(), PresentationLogLevel.Error); }
+            }
+            if (settings.CustomLinkageEnabled) _customLinkSource ??= new CustomPresentationLinkSource(LogPresentationLink);
+            else _customLinkSource = null;
+            sources.SetSources(_customLinkSource, _powerPointLinkSource);
+            sources.StartMonitoring();
+            if (_powerPointLinkSource == null) return;
             try
             {
-                _exitPPTModeAfterDisconnectTimer?.Stop();
-                _exitPPTModeAfterDisconnectTimer = null;
-                ResetPPTEnhancedPreviewCache();
+                _powerPointLinkSource.IsSupportWPS = settings.IsSupportWPS;
+                _powerPointLinkSource.SkipAnimationsWhenNavigating = settings.SkipAnimationsWhenGoNext;
+                _powerPointLinkSource.SetEnhancedMonitoring(settings.PPTLinkMode == PPTLinkMode.Com && settings.EnablePowerPointEnhancement);
             }
-            catch
-            {
-            }
-
-            PresentationLink?.StopMonitoring();
-            LogHelper.WriteLogToFile("PPT监控已停止", LogHelper.LogType.Event);
+            catch (Exception ex) { LogPresentationLink(ex.ToString(), PresentationLogLevel.Error); }
         }
 
-        #region PowerPoint Application Management
-        /// <summary>
-        /// 启动PowerPoint应用程序守护
-        /// </summary>
-        /// <remarks>
-        /// 启动对本地 PowerPoint 应用实例的守护监控并在需要时创建应用程序实例。
-        /// 仅在 PowerPoint 增强功能已启用且未使用 ROT 链接时生效；方法将创建 PowerPoint 应用（若不存在）并启动用于定期检查应用状态的定时器。
-        /// </remarks>
-        public void StartPowerPointProcessMonitoring()
-        {
-            if (Settings.PowerPointSettings.EnablePowerPointEnhancement)
-                PresentationLink?.SetEnhancedMonitoring(true);
-        }
+        internal bool IsCustomLinkageConnected => _customLinkSource?.IsConnected == true;
+        internal bool IsCustomLinkageActive => PresentationLink?.Source is FirstConnectedPresentationLinkSource sources
+            && _customLinkSource != null && ReferenceEquals(sources.ActiveSource, _customLinkSource);
 
-        /// <summary>
-        /// 停止PowerPoint应用程序守护
-        /// </summary>
-        public void StopPowerPointProcessMonitoring(bool isShutdown = false)
-        {
-            PresentationLink?.SetEnhancedMonitoring(false, isShutdown);
-        }
-        #endregion
+        private static void LogPresentationLink(string message, PresentationLogLevel level) => LogHelper.WriteLogToFile(message,
+            level == PresentationLogLevel.Error ? LogHelper.LogType.Error :
+            level == PresentationLogLevel.Warning ? LogHelper.LogType.Warning : LogHelper.LogType.Trace);
 
         /// <summary>
         /// 释放并停止所有与 PowerPoint 集成相关的管理器与资源，恢复和清理应用的 PPT 相关运行状态。
@@ -382,11 +373,16 @@ namespace Ink_Canvas
         {
             try
             {
-                if (PresentationLink?.HasSource == true)
+                if (PresentationLink?.Source != null)
                 {
                     SaveCurrentPPTInk();
                     try { CancelPresentationNotifications(); }
-                    finally { PresentationLink.ReleaseSource(isShutdown); }
+                    finally
+                    {
+                        PresentationLink.ReleaseSource(isShutdown);
+                        _powerPointLinkSource = null;
+                        _customLinkSource = null;
+                    }
                 }
 
                 _singlePPTInkManager?.Dispose();
@@ -396,8 +392,6 @@ namespace Ink_Canvas
                 _longPressTimer = null;
 
                 _pptUIManager = null;
-
-                StopPowerPointProcessMonitoring(isShutdown);
 
                 StopPPTOnlyVisibilityProbeTimer();
 
@@ -629,7 +623,9 @@ namespace Ink_Canvas
                     else
                     {
                         LogHelper.WriteLogToFile("PPT连接已断开", LogHelper.LogType.Event);
+                        SaveCurrentPPTInk();
                         _singlePPTInkManager?.ClearAllStrokes();
+                        _inkPresentationSessionId = Guid.Empty;
                         CollapseAllPPTNavBarPreviews();
                         ResetPPTEnhancedPreviewCache();
                         _exitPPTModeAfterDisconnectTimer?.Stop();
@@ -673,6 +669,7 @@ namespace Ink_Canvas
                     CancelPresentationNotifications();
                     ResetPPTEnhancedPreviewCache();
 
+                    ResetPPTStateVariables();
                     ClearStrokes(true);
 
                     // 清理备份历史记录，防止旧演示文稿的墨迹影响新演示文稿
@@ -681,7 +678,11 @@ namespace Ink_Canvas
                         TimeMachineHistories[0] = null;
                     }
 
-                    _singlePPTInkManager?.InitializePresentation(metadata);
+                    if (_singlePPTInkManager != null)
+                    {
+                        _singlePPTInkManager.IsAutoSaveEnabled = Settings.PowerPointSettings.IsAutoSaveStrokesInPowerPoint;
+                        _singlePPTInkManager.InitializePresentation(metadata);
+                    }
                     _inkPresentationSessionId = state.PresentationSessionId;
 
                     ApplyPresentationLinkSettings();
@@ -706,6 +707,12 @@ namespace Ink_Canvas
             string name = metadata?.Name;
             int slidesTotal = metadata?.TotalSlides ?? 0;
 
+            if (!string.IsNullOrEmpty(fullName) && fullName.StartsWith("custom://", StringComparison.Ordinal))
+            {
+                // Stable key; title and known slide total may change between snapshots.
+                return Path.Combine(basePath, HashHelper.GetCustomPresentationDirectoryName(fullName));
+            }
+
             if (!string.IsNullOrEmpty(fullName))
             {
                 string hash = HashHelper.GetFileHash(fullName);
@@ -726,7 +733,11 @@ namespace Ink_Canvas
                     CollapseAllPPTNavBarPreviews();
                     ResetPPTEnhancedPreviewCache();
 
+                    // Persist the last known page before dropping the presentation (custom sources may disconnect).
+                    SaveCurrentPPTInk();
                     _singlePPTInkManager?.ClearAllStrokes();
+                    _inkPresentationSessionId = Guid.Empty;
+                    ResetPPTStateVariables();
 
                     _pptUIManager?.UpdateConnectionStatus(false);
                 });
@@ -821,6 +832,7 @@ namespace Ink_Canvas
 
                 _currentSlideShowPosition = currentSlide;
                 _previousSlideID = currentSlide;
+                _pptInkShowActive = true;
 
                 await Application.Current.Dispatcher.InvokeAsync(async () =>
                 {
@@ -829,7 +841,9 @@ namespace Ink_Canvas
                     {
                         try
                         {
-                            _singlePPTInkManager.InitializePresentation(state.Presentation);
+                            _singlePPTInkManager.IsAutoSaveEnabled = Settings.PowerPointSettings.IsAutoSaveStrokesInPowerPoint;
+                            if (_inkPresentationSessionId != state.PresentationSessionId)
+                                _singlePPTInkManager.InitializePresentation(state.Presentation);
                             _inkPresentationSessionId = state.PresentationSessionId;
                         }
                         catch (Exception)
@@ -848,8 +862,7 @@ namespace Ink_Canvas
                     ApplyFloatingBarMenuOpacity();
                     _pptUIManager?.SetMainPanelMargin(new Thickness(10, 10, 10, 10));
 
-                    // 显示侧边栏退出按钮
-                    _pptUIManager?.UpdateSidebarExitButtons(true);
+                    _pptUIManager?.UpdateSidebarExitButtons(PresentationLink.CanEndShow);
 
                     // 显示浮动栏退出PPT按钮
                     ShowFloatingBarExitPPTBtn();
@@ -939,7 +952,7 @@ namespace Ink_Canvas
         /// </remarks>
         private async Task OnPPTSlideShowNextSlide(PresentationLinkState state)
         {
-            if (state == null || state.CurrentSlide <= 0) return;
+            if (state == null) return;
             try
             {
                 int currentSlide = state.CurrentSlide;
@@ -950,7 +963,11 @@ namespace Ink_Canvas
                     if (!PresentationLink.IsCurrentOperation) return;
                     if (currentSlide == _previousSlideID) return;
                     int prev = _previousSlideID;
-                    if (currentMode == 0) _singlePPTInkManager?.ForceSaveSlideStrokes(prev, inkCanvas.Strokes);
+                    if (currentMode == 0)
+                    {
+                        if (prev > 0) _singlePPTInkManager?.ForceSaveSlideStrokes(prev, inkCanvas.Strokes);
+                        else _unlocatedPPTStrokes = inkCanvas.Strokes.Clone();
+                    }
 
                     _currentSlideShowPosition = currentSlide;
                     _previousSlideID = currentSlide;
@@ -959,7 +976,7 @@ namespace Ink_Canvas
                     LoadCurrentSlideInk(currentSlide);
                     // 翻页宿主效果与墨迹切换使用同一 UI 队列，避免快速翻页的前页标识错位。
                     if (Settings.PowerPointSettings.EnableSmartMode) RefreshSmartModeRegions();
-                    _miniWhiteboardWindow?.OnPPTSlideChangedExternal(currentSlide - 1);
+                    if (currentSlide > 0) _miniWhiteboardWindow?.OnPPTSlideChangedExternal(currentSlide - 1);
                 });
             }
             catch (Exception ex)
@@ -1032,29 +1049,15 @@ namespace Ink_Canvas
                 StopMediaPassthroughTimer();
                 _isMediaRegionMouseMode = false;
 
-                // 获取当前播放页码，优先使用跟踪的页码，否则尝试从PPT管理器获取
-                int currentPage = _currentSlideShowPosition;
-                if (currentPage <= 0)
-                {
-                    currentPage = state.CurrentSlide;
-                }
-
-                if (currentMode == 0 && currentPage > 0 && inkCanvas?.Strokes != null)
-                    _singlePPTInkManager?.ForceSaveSlideStrokes(currentPage, inkCanvas.Strokes);
+                var inkManager = CaptureCurrentPPTInk();
                 isEnteredSlideShowEndEvent = true;
+                _pptInkShowActive = false;
+                _unlocatedPPTStrokes = null;
 
-                string presentationNameForSave = state.Presentation?.Name;
-                int totalSlidesForSave = state.TotalSlides;
-
-                if (currentPage > 0 && Settings.PowerPointSettings.IsNotifyPreviousPage && !string.IsNullOrEmpty(presentationNameForSave) && totalSlidesForSave > 0)
+                if (inkManager?.IsAutoSaveEnabled == true)
                 {
-                    _singlePPTInkManager?.SavePlaybackPosition(currentPage);
-                }
-
-                if (Settings.PowerPointSettings.IsAutoSaveStrokesInPowerPoint && !string.IsNullOrEmpty(presentationNameForSave) && totalSlidesForSave > 0)
-                {
-                    var inkManager = _singlePPTInkManager;
-                    await Task.Run(() => inkManager?.SaveAllStrokesToFile(currentPage));
+                    _pptInkSaveTask = Task.Run(() => inkManager.SaveAllStrokesToFile(-1, savePlaybackPosition: false));
+                    await _pptInkSaveTask;
                     if (generation != PresentationLink.Generation) return;
                 }
 
@@ -1278,7 +1281,7 @@ namespace Ink_Canvas
                 ClearStrokes(true);
                 timeMachine.ClearStrokeHistory();
 
-                var strokes = _singlePPTInkManager?.LoadSlideStrokes(slideIndex);
+                var strokes = slideIndex == 0 ? _unlocatedPPTStrokes : _singlePPTInkManager?.LoadSlideStrokes(slideIndex);
                 if (strokes != null) inkCanvas.Strokes.Add(strokes);
             }
             catch (Exception ex)
@@ -1312,12 +1315,25 @@ namespace Ink_Canvas
 
         private void SaveCurrentPPTInk()
         {
-            if (_currentSlideShowPosition <= 0) return;
-            if (currentMode == 0 && !isEnteredSlideShowEndEvent)
-                _singlePPTInkManager?.ForceSaveSlideStrokes(_currentSlideShowPosition, inkCanvas.Strokes);
-            if (Settings.PowerPointSettings.IsNotifyPreviousPage)
-                _singlePPTInkManager?.SavePlaybackPosition(_currentSlideShowPosition);
-            _singlePPTInkManager?.SaveAllStrokesToFile(_currentSlideShowPosition);
+            _pptInkSaveTask.GetAwaiter().GetResult();
+            CaptureCurrentPPTInk()?.SaveAllStrokesToFile(-1, savePlaybackPosition: false);
+        }
+
+        private PPTInkManager CaptureCurrentPPTInk()
+        {
+            var manager = _singlePPTInkManager;
+            if (manager == null || _inkPresentationSessionId == Guid.Empty || !_pptInkShowActive) return null;
+
+            var settings = Settings.PowerPointSettings;
+            manager.IsAutoSaveEnabled = settings.IsAutoSaveStrokesInPowerPoint;
+            if (_currentSlideShowPosition > 0)
+            {
+                if (currentMode == 0)
+                    manager.ForceSaveSlideStrokes(_currentSlideShowPosition, inkCanvas.Strokes);
+                if (settings.IsNotifyPreviousPage || manager.IsAutoSaveEnabled)
+                    manager.SavePlaybackPosition(_currentSlideShowPosition);
+            }
+            return manager;
         }
 
         /// <summary>
@@ -1348,6 +1364,8 @@ namespace Ink_Canvas
                 // 重置当前播放页码跟踪
                 _currentSlideShowPosition = 0;
                 _previousSlideID = 0;
+                _pptInkShowActive = false;
+                _unlocatedPPTStrokes = null;
 
                 LogHelper.WriteLogToFile("PPT状态变量已重置", LogHelper.LogType.Trace);
             }
@@ -1369,13 +1387,11 @@ namespace Ink_Canvas
         /// </remarks>
         private async void BtnCheckPPT_Click(object sender, RoutedEventArgs e)
         {
+            if (!Settings.PowerPointSettings.PowerPointSupport && !Settings.PowerPointSettings.CustomLinkageEnabled) return;
             try
             {
                 // 使用新的PPT管理器进行连接检查
-                if (PresentationLink?.HasSource != true)
-                {
-                    InitializePPTManagers();
-                }
+                if (PresentationLink?.HasSource != true) StartPPTMonitoring();
 
                 if (PresentationLink?.ReloadCommand.CanExecute(null) == true)
                     await PresentationLink.ReloadCommand.ExecuteAsync(null);
@@ -1411,25 +1427,10 @@ namespace Ink_Canvas
                 Settings.PowerPointSettings.EnablePowerPointEnhancement = toggle.IsOn;
 
             if (Settings.PowerPointSettings.EnablePowerPointEnhancement)
-            {
                 Settings.PowerPointSettings.IsSupportWPS = false;
 
-                if (PresentationLink?.HasSource == true)
-                {
-                    PresentationLink.IsSupportWPS = false;
-                }
-            }
-
             SaveSettingsToFile();
-
-            if (Settings.PowerPointSettings.EnablePowerPointEnhancement)
-            {
-                StartPowerPointProcessMonitoring();
-            }
-            else
-            {
-                StopPowerPointProcessMonitoring();
-            }
+            StartPPTMonitoring();
         }
 
         /// <summary>
@@ -1456,31 +1457,12 @@ namespace Ink_Canvas
 
             if (Settings.PowerPointSettings.IsSupportWPS)
             {
-                if (!Settings.PowerPointSettings.PowerPointSupport)
-                {
-                    Settings.PowerPointSettings.PowerPointSupport = true;
-
-                    if (PresentationLink?.HasSource != true)
-                    {
-                        InitializePPTManagers();
-                    }
-                    StartPPTMonitoring();
-                }
-
-                if (Settings.PowerPointSettings.EnablePowerPointEnhancement)
-                {
-                    Settings.PowerPointSettings.EnablePowerPointEnhancement = false;
-                    StopPowerPointProcessMonitoring();
-                }
-            }
-
-            if (PresentationLink?.HasSource == true)
-            {
-                PresentationLink.IsSupportWPS = Settings.PowerPointSettings.IsSupportWPS;
-                PresentationLink.SkipAnimationsWhenNavigating = Settings.PowerPointSettings.SkipAnimationsWhenGoNext;
+                Settings.PowerPointSettings.PowerPointSupport = true;
+                Settings.PowerPointSettings.EnablePowerPointEnhancement = false;
             }
 
             SaveSettingsToFile();
+            StartPPTMonitoring();
         }
 
         private void ToggleSwitchSkipAnimationsWhenGoNext_Toggled(object sender, RoutedEventArgs e)
@@ -1491,12 +1473,8 @@ namespace Ink_Canvas
             if (toggle != null)
                 Settings.PowerPointSettings.SkipAnimationsWhenGoNext = toggle.IsOn;
 
-            if (PresentationLink?.HasSource == true)
-            {
-                PresentationLink.SkipAnimationsWhenNavigating = Settings.PowerPointSettings.SkipAnimationsWhenGoNext;
-            }
-
             SaveSettingsToFile();
+            StartPPTMonitoring();
         }
 
         /// <summary>

@@ -27,14 +27,20 @@ namespace Ink_Canvas
             currentPageIndex = 0;
 
             // PPT 放映：每张幻灯片一页，按 pageIndex 绑定（binding = 1）。
-            if (currentMode == 0 && IsInPPTPresentationMode && PresentationLink?.IsConnected == true)
+            if (currentMode == 0 && IsInPPTPresentationMode && PresentationLink?.IsConnected == true
+                && _currentSlideShowPosition > 0)
             {
                 workspaceType = UInkWorkspaceType.Presentation;
                 workspaceName = "Presentation";
 
-                int totalSlides = Math.Max(1, PresentationLink.TotalSlides);
-                int currentSlide = Math.Max(1, _currentSlideShowPosition);
-                currentPageIndex = Math.Min(totalSlides - 1, currentSlide - 1);
+                int totalSlides = GetPresentationExportPageCount();
+                // shortcut: UInk renumbers sparse indexes; lift the dense export cap if bindings can preserve gaps.
+                const int MaxUInkPresentationPages = 1000;
+                if (totalSlides > MaxUInkPresentationPages)
+                    throw new InvalidOperationException($"UInk presentation export supports at most {MaxUInkPresentationPages} pages.");
+
+                int currentSlide = _currentSlideShowPosition;
+                currentPageIndex = currentSlide - 1;
 
                 for (int i = 1; i <= totalSlides; i++)
                 {
@@ -45,7 +51,7 @@ namespace Ink_Canvas
                     }
 
                     var slideStrokes = _singlePPTInkManager?.LoadSlideStrokes(i);
-                    pages.Add(slideStrokes != null && slideStrokes.Count > 0 ? slideStrokes : new StrokeCollection());
+                    pages.Add(slideStrokes ?? new StrokeCollection());
                 }
 
                 return pages;

@@ -79,6 +79,7 @@ namespace Ink_Canvas.Windows.SettingsViews
                 { "AutoFoldPage", typeof(AutoFoldPage) },
                 { "AutomationWorkflowPage", typeof(AutomationWorkflowPage) },
                 { "PPTSyncPage", typeof(PPTSyncPage) },
+                { "LinkageSourcesPage", typeof(LinkageSourcesPage) },
                 { "PerformancePage", typeof(PerformancePage) },
                 { "ConfigPage", typeof(ConfigPage) },
                 { "SyncPage", typeof(SyncPage) },

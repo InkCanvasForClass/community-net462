@@ -266,40 +266,16 @@ namespace Ink_Canvas
                     }
                 }
 
+                var presentationPages = currentMode == 0 && IsInPPTPresentationMode && PresentationLink?.IsConnected == true
+                    && _currentSlideShowPosition > 0 ? CollectPresentationStrokePages() : null;
+
                 if (Settings.Automation.IsSaveStrokesAsXML)
                 {
-                    // XML保存模式 - 检查是否存在多页面墨迹
-                    bool hasMultiplePages = false;
                     List<StrokeCollection> allPageStrokes = new List<StrokeCollection>();
 
-                    // 检查PPT放映模式下的多页面墨迹
-                    if (currentMode == 0 && IsInPPTPresentationMode && PresentationLink?.IsConnected == true)
-                    {
-                        hasMultiplePages = true;
-                        var totalSlides = PresentationLink.TotalSlides;
-                        var currentSlide = _currentSlideShowPosition;
-
-                        for (int i = 1; i <= totalSlides; i++)
-                        {
-                            var slideStrokes = _singlePPTInkManager?.LoadSlideStrokes(i);
-                            if (slideStrokes != null && slideStrokes.Count > 0)
-                            {
-                                allPageStrokes.Add(slideStrokes);
-                            }
-                            else if (i == currentSlide && inkCanvas.Strokes.Count > 0)
-                            {
-                                allPageStrokes.Add(inkCanvas.Strokes.Clone());
-                            }
-                            else
-                            {
-                                allPageStrokes.Add(new StrokeCollection());
-                            }
-                        }
-                    }
                     // 检查白板模式下的多页面墨迹
-                    else if (currentMode != 0 && WhiteboardTotalCount > 1)
+                    if (currentMode != 0 && WhiteboardTotalCount > 1)
                     {
-                        hasMultiplePages = true;
                         for (int i = 1; i <= WhiteboardTotalCount; i++)
                         {
                             // The displayed board page may have newer ink than its saved history.
@@ -319,24 +295,21 @@ namespace Ink_Canvas
                         }
                     }
 
-                    if (hasMultiplePages && allPageStrokes.Count > 0)
+                    if (presentationPages != null || allPageStrokes.Count > 0)
                     {
-                        // 检查是否是PPT模式
-                        bool isPPTMode = currentMode == 0 && IsInPPTPresentationMode && PresentationLink?.IsConnected == true;
-
-                        if (isPPTMode)
+                        if (presentationPages != null)
                         {
                             // PPT模式：保存为多个XML文件
                             string basePath = Path.GetDirectoryName(savePathWithName);
                             string baseFileName = Path.GetFileNameWithoutExtension(savePathWithName);
 
                             int savedCount = 0;
-                            for (int i = 0; i < allPageStrokes.Count; i++)
+                            foreach (var page in presentationPages)
                             {
-                                var strokes = allPageStrokes[i];
+                                var strokes = page.Value;
                                 if (strokes.Count > 0)
                                 {
-                                    string pageFileName = Path.Combine(basePath, $"{baseFileName}_Page-{i + 1}.xml");
+                                    string pageFileName = Path.Combine(basePath, $"{baseFileName}_Page-{page.Key}.xml");
                                     SaveStrokesAsXML(strokes, pageFileName, false);
                                     savedCount++;
 
@@ -392,40 +365,11 @@ namespace Ink_Canvas
                 }
                 else if (Settings.Automation.IsSaveFullPageStrokes)
                 {
-                    // 全页面保存模式 - 检查是否存在多页面墨迹
-                    bool hasMultiplePages = false;
                     List<StrokeCollection> allPageStrokes = new List<StrokeCollection>();
 
-                    // 检查PPT放映模式下的多页面墨迹
-                    if (currentMode == 0 && IsInPPTPresentationMode && PresentationLink?.IsConnected == true)
-                    {
-                        hasMultiplePages = true;
-                        // 收集PPT放映模式下的所有页面墨迹
-                        var totalSlides = PresentationLink.TotalSlides;
-                        var currentSlide = _currentSlideShowPosition;
-
-                        for (int i = 1; i <= totalSlides; i++)
-                        {
-                            var slideStrokes = _singlePPTInkManager?.LoadSlideStrokes(i);
-                            if (slideStrokes != null && slideStrokes.Count > 0)
-                            {
-                                allPageStrokes.Add(slideStrokes);
-                            }
-                            else if (i == currentSlide && inkCanvas.Strokes.Count > 0)
-                            {
-                                // 当前页面的墨迹
-                                allPageStrokes.Add(inkCanvas.Strokes.Clone());
-                            }
-                            else
-                            {
-                                allPageStrokes.Add(new StrokeCollection()); // 空页面
-                            }
-                        }
-                    }
                     // 检查白板模式下的多页面墨迹
-                    else if (currentMode != 0 && WhiteboardTotalCount > 1)
+                    if (currentMode != 0 && WhiteboardTotalCount > 1)
                     {
-                        hasMultiplePages = true;
                         // 收集白板模式下的所有页面墨迹
                         for (int i = 1; i <= WhiteboardTotalCount; i++)
                         {
@@ -446,11 +390,13 @@ namespace Ink_Canvas
                         }
                     }
 
-                    if (hasMultiplePages && allPageStrokes.Count > 0)
+                    if (presentationPages != null || allPageStrokes.Count > 0)
                     {
                         // 多页面墨迹保存为压缩包
                         string zipFileName = Path.ChangeExtension(savePathWithName, "zip");
-                        SaveMultiPageStrokesAsZip(allPageStrokes, zipFileName, newNotice);
+                        var pages = presentationPages != null ? presentationPages : NumberStrokePages(allPageStrokes);
+                        int pageCount = presentationPages == null ? allPageStrokes.Count : GetPresentationExportPageCount();
+                        SaveMultiPageStrokesAsZip(pages, pageCount, zipFileName, newNotice);
                     }
                     else
                     {
@@ -460,38 +406,11 @@ namespace Ink_Canvas
                 }
                 else
                 {
-                    // 常规保存模式 - 检查是否存在多页面墨迹
-                    bool hasMultiplePages = false;
                     List<StrokeCollection> allPageStrokes = new List<StrokeCollection>();
 
-                    // 检查PPT放映模式下的多页面墨迹
-                    if (currentMode == 0 && IsInPPTPresentationMode && PresentationLink?.IsConnected == true)
-                    {
-                        hasMultiplePages = true;
-                        var totalSlides = PresentationLink.TotalSlides;
-                        var currentSlide = _currentSlideShowPosition;
-
-                        for (int i = 1; i <= totalSlides; i++)
-                        {
-                            var slideStrokes = _singlePPTInkManager?.LoadSlideStrokes(i);
-                            if (slideStrokes != null && slideStrokes.Count > 0)
-                            {
-                                allPageStrokes.Add(slideStrokes);
-                            }
-                            else if (i == currentSlide && inkCanvas.Strokes.Count > 0)
-                            {
-                                allPageStrokes.Add(inkCanvas.Strokes.Clone());
-                            }
-                            else
-                            {
-                                allPageStrokes.Add(new StrokeCollection());
-                            }
-                        }
-                    }
                     // 检查白板模式下的多页面墨迹
-                    else if (currentMode != 0 && WhiteboardTotalCount > 1)
+                    if (currentMode != 0 && WhiteboardTotalCount > 1)
                     {
-                        hasMultiplePages = true;
                         for (int i = 1; i <= WhiteboardTotalCount; i++)
                         {
                             if (i == CurrentWhiteboardIndex)
@@ -510,22 +429,25 @@ namespace Ink_Canvas
                         }
                     }
 
-                    if (hasMultiplePages && allPageStrokes.Count > 0)
+                    if (presentationPages != null || allPageStrokes.Count > 0)
                     {
                         // 多页面保存为多个icstk文件
                         string basePath = Path.GetDirectoryName(savePathWithName);
                         string baseFileName = Path.GetFileNameWithoutExtension(savePathWithName);
 
-                        for (int i = 0; i < allPageStrokes.Count; i++)
+                        var pages = presentationPages != null ? presentationPages : NumberStrokePages(allPageStrokes);
+                        int savedCount = 0;
+                        foreach (var page in pages)
                         {
-                            var strokes = allPageStrokes[i];
+                            var strokes = page.Value;
                             if (strokes.Count > 0)
                             {
-                                string pageFileName = Path.Combine(basePath, $"{baseFileName}_Page-{i + 1}.icstk");
+                                string pageFileName = Path.Combine(basePath, $"{baseFileName}_Page-{page.Key}.icstk");
                                 using (var fs = new FileStream(pageFileName, FileMode.Create))
                                 {
                                     strokes.Save(fs);
                                 }
+                                savedCount++;
 
                                 // 异步上传每个icstk文件
                                 _ = Task.Run(async () =>
@@ -541,14 +463,14 @@ namespace Ink_Canvas
                             }
                         }
 
-                        originalSaved = allPageStrokes.Any(strokes => strokes.Count > 0);
+                        originalSaved = savedCount > 0;
                         if (newNotice)
                         {
                             Task.Delay(100).ContinueWith(t =>
                             {
                                 Dispatcher.Invoke(() =>
                                 {
-                                    ShowNotification(string.Format(MainWindowStrings.Main_Strokes_SaveMultiPageIcstkSuccess, allPageStrokes.Count));
+                                    ShowNotification(string.Format(MainWindowStrings.Main_Strokes_SaveMultiPageIcstkSuccess, savedCount));
                                 });
                             });
                         }
@@ -805,7 +727,8 @@ namespace Ink_Canvas
         /// <summary>
         /// 将多页面墨迹保存为压缩包
         /// </summary>
-        private void SaveMultiPageStrokesAsZip(List<StrokeCollection> allPageStrokes, string zipFileName, bool newNotice)
+        private void SaveMultiPageStrokesAsZip(IEnumerable<KeyValuePair<int, StrokeCollection>> pages, int pageCount,
+            string zipFileName, bool newNotice)
         {
             try
             {
@@ -816,20 +739,20 @@ namespace Ink_Canvas
                 try
                 {
                     // 保存所有页面的文件到临时目录
-                    for (int i = 0; i < allPageStrokes.Count; i++)
+                    foreach (var page in pages)
                     {
-                        var strokes = allPageStrokes[i];
+                        var strokes = page.Value;
                         if (strokes.Count > 0)
                         {
                             // 保存墨迹文件
-                            string strokeFileName = Path.Combine(tempDir, $"page_{i + 1:D4}.icstk");
+                            string strokeFileName = Path.Combine(tempDir, $"page_{page.Key:D4}.icstk");
                             using (var fs = new FileStream(strokeFileName, FileMode.Create))
                             {
                                 strokes.Save(fs);
                             }
 
                             // 保存页面图像
-                            string imageFileName = Path.Combine(tempDir, $"page_{i + 1:D4}.png");
+                            string imageFileName = Path.Combine(tempDir, $"page_{page.Key:D4}.png");
                             using (var fs = new FileStream(imageFileName, FileMode.Create))
                             {
                                 SavePageAsImage(strokes, fs);
@@ -842,7 +765,7 @@ namespace Ink_Canvas
                     using (var writer = new StreamWriter(metadataFile, false, Encoding.UTF8))
                     {
                         writer.WriteLine($"保存时间: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-                        writer.WriteLine($"总页数: {allPageStrokes.Count}");
+                        writer.WriteLine($"总页数: {pageCount}");
                         writer.WriteLine($"模式: {(currentMode == 0 ? "PPT放映" : FloatingBarStrings.FloatingBar_Whiteboard)}");
                         if (currentMode != 0)
                         {
@@ -857,9 +780,9 @@ namespace Ink_Canvas
                             writer.WriteLine($"PPT文件路径: {presentation.FullName}");
                         }
 
-                        for (int i = 0; i < allPageStrokes.Count; i++)
+                        foreach (var page in pages)
                         {
-                            writer.WriteLine($"页面 {i + 1}: {allPageStrokes[i].Count} 条墨迹");
+                            writer.WriteLine($"页面 {page.Key}: {page.Value.Count} 条墨迹");
                         }
                     }
 
@@ -1228,10 +1151,7 @@ namespace Ink_Canvas
                     if (!string.IsNullOrEmpty(savedPPTPath) && !string.IsNullOrEmpty(currentPPTPath))
                     {
                         // 使用文件路径哈希值进行比较，避免路径格式差异
-                        string savedHash = HashHelper.GetFileHash(savedPPTPath);
-                        string currentHash = HashHelper.GetFileHash(currentPPTPath);
-
-                        if (savedHash != currentHash)
+                        if (!string.Equals(savedPPTPath, currentPPTPath, StringComparison.Ordinal))
                         {
                             throw new InvalidOperationException(string.Format(Properties.MainWindowStrings.Main_Ink_PptMismatch, savedPPTPath, currentPPTPath));
                         }
@@ -1239,27 +1159,11 @@ namespace Ink_Canvas
                 }
 
                 // 读取所有页面的墨迹文件（支持.icstk和.xml格式）
-                int totalSlides = PresentationLink.TotalSlides;
-                var restoredPages = ReadPPTStrokePages(tempDir, totalSlides);
+                var restoredPages = ReadPPTStrokePages(tempDir, PresentationLink.TotalSlides);
 
                 // Do not discard existing ink until every archive page has loaded successfully.
-                ClearStrokes(true);
-                timeMachine.ClearStrokeHistory();
-                _singlePPTInkManager?.ClearAllStrokes();
-                for (int page = 1; page <= totalSlides; page++)
-                    _singlePPTInkManager?.ForceSaveSlideStrokes(page,
-                        restoredPages.TryGetValue(page, out var strokes) ? strokes : new StrokeCollection());
-
-                // 恢复当前页面的墨迹
-                if (PresentationLink.IsInSlideShow)
-                {
-                    int currentSlide = _currentSlideShowPosition;
-                    var currentStrokes = _singlePPTInkManager?.LoadSlideStrokes(currentSlide);
-                    if (currentStrokes != null && currentStrokes.Count > 0)
-                    {
-                        inkCanvas.Strokes.Add(currentStrokes);
-                    }
-                }
+                _singlePPTInkManager?.ReplaceAllSlideStrokes(restoredPages);
+                if (_currentSlideShowPosition > 0) LoadCurrentSlideInk(_currentSlideShowPosition);
 
                 LogHelper.WriteLogToFile($"成功恢复PPT墨迹，共{restoredPages.Count}页");
             }
@@ -1270,6 +1174,34 @@ namespace Ink_Canvas
             }
         }
 
+        private static IEnumerable<KeyValuePair<int, StrokeCollection>> NumberStrokePages(List<StrokeCollection> pages) =>
+            pages.Select((strokes, index) => new KeyValuePair<int, StrokeCollection>(index + 1, strokes));
+
+        private SortedDictionary<int, StrokeCollection> CollectPresentationStrokePages()
+        {
+            var pages = new SortedDictionary<int, StrokeCollection>();
+            int total = PresentationLink.TotalSlides;
+            int current = _currentSlideShowPosition;
+            var stored = _singlePPTInkManager?.GetStoredPageIndexes() ?? Array.Empty<int>();
+            foreach (int page in stored)
+            {
+                if (page == current || (total > 0 && page > total)) continue;
+                var strokes = _singlePPTInkManager.LoadSlideStrokes(page);
+                if (strokes.Count > 0) pages.Add(page, strokes);
+            }
+            if (inkCanvas.Strokes.Count > 0) pages.Add(current, inkCanvas.Strokes.Clone());
+            return pages;
+        }
+
+        private int GetPresentationExportPageCount()
+        {
+            int total = PresentationLink.TotalSlides;
+            if (total > 0) return Math.Max(total, _currentSlideShowPosition);
+            var stored = _singlePPTInkManager?.GetStoredPageIndexes();
+            return stored != null && stored.Count > 0 ? Math.Max(_currentSlideShowPosition, stored[stored.Count - 1])
+                : _currentSlideShowPosition;
+        }
+
         private static Dictionary<int, StrokeCollection> ReadPPTStrokePages(string directory, int totalSlides)
         {
             var pages = new Dictionary<int, StrokeCollection>();
@@ -1278,7 +1210,7 @@ namespace Ink_Canvas
             foreach (var file in files)
             {
                 string name = Path.GetFileNameWithoutExtension(file);
-                if (!int.TryParse(name.Substring(5), out int page) || page <= 0 || page > totalSlides)
+                if (!int.TryParse(name.Substring(5), out int page) || page <= 0 || (totalSlides > 0 && page > totalSlides))
                     throw new InvalidDataException($"Invalid PPT stroke page: {name}.");
                 if (string.Equals(Path.GetExtension(file), ".xml", StringComparison.OrdinalIgnoreCase))
                     pages[page] = LoadStrokesFromXML(file);

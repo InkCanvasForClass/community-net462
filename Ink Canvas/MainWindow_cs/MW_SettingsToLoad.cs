@@ -349,11 +349,6 @@ namespace Ink_Canvas
             // PowerPointSettings
             if (Settings.PowerPointSettings != null)
             {
-                if (Settings.PowerPointSettings.PowerPointSupport)
-                {
-                    // PPT监控将在Window_Loaded中启动
-                }
-
                 UpdatePPTBtnSlidersStatus();
                 UpdatePPTBtnPreview();
             }
@@ -361,6 +356,7 @@ namespace Ink_Canvas
             {
                 Settings.PowerPointSettings = new PowerPointSettings();
             }
+            if (!isStartup && _deferredPhaseBCompleted) StartPPTMonitoring();
 
             // Gesture
             if (Settings.Gesture == null)

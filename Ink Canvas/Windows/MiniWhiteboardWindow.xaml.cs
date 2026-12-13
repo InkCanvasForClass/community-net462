@@ -414,7 +414,7 @@ namespace Ink_Canvas
         public void OnPPTSlideChangedExternal(int slideIndex)
         {
             if (!MainWindow.Settings.MiniWhiteboard.SyncWithPPTPages) return;
-            if (slideIndex < 0) return;
+            if (slideIndex < 0 || slideIndex >= MaxPages) return;
 
             Dispatcher.BeginInvoke(new Action(() =>
             {

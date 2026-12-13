@@ -8,7 +8,10 @@ namespace InkCanvasLinkage.Core
     public enum PresentationCapabilities
     {
         None = 0, SlideNavigation = 1, Thumbnails = 2, HiddenSlides = 4,
-        AutoPlayTimings = 8, SmartRegions = 16, EnhancedMonitoring = 32
+        AutoPlayTimings = 8, SmartRegions = 16, EnhancedMonitoring = 32,
+        // Optional state and commands. A source may report a page without knowing the total.
+        CurrentPage = 64, TotalPages = 128, Next = 256, Previous = 512, GoTo = 1024,
+        StartShow = 2048, EndShow = 4096
     }
 
     public sealed class PresentationThumbnail

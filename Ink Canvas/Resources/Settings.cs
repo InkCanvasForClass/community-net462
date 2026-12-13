@@ -4,6 +4,7 @@ using OSVersionExtension;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.Serialization;
 
 namespace Ink_Canvas
 {
@@ -668,7 +669,9 @@ namespace Ink_Canvas
     {
         Com = 0,
         Rot = 1,
-        Agent = 2
+        Agent = 2,
+        // Kept for deserializing older settings.
+        Custom = 3
     }
 
     public enum UIAMode
@@ -736,6 +739,8 @@ namespace Ink_Canvas
 
         [JsonProperty("powerPointSupport")]
         public bool PowerPointSupport { get; set; } = true;
+        [JsonProperty("customLinkageEnabled")]
+        public bool CustomLinkageEnabled { get; set; }
         [JsonProperty("isShowCanvasAtNewSlideShow")]
         public bool IsShowCanvasAtNewSlideShow { get; set; } = false;
         [JsonProperty("isNoClearStrokeOnSelectWhenInPowerPoint")]
@@ -786,6 +791,24 @@ namespace Ink_Canvas
         public bool ShowPPTModePrompt { get; set; } = false;
         [JsonProperty("enableSmartMode")]
         public bool EnableSmartMode { get; set; } = false;
+
+        private enum LegacySource { PowerPoint, Custom }
+        private LegacySource _legacySource;
+
+        [JsonProperty("presentationLinkSource")]
+        private LegacySource LegacyPresentationLinkSource { set => _legacySource = value; }
+
+        [OnDeserialized]
+        private void MigratePresentationLinkSource(StreamingContext context)
+        {
+            if (_legacySource == LegacySource.Custom || PPTLinkMode == PPTLinkMode.Custom)
+            {
+                CustomLinkageEnabled = PowerPointSupport;
+                PowerPointSupport = false;
+            }
+            if (PPTLinkMode == PPTLinkMode.Custom) PPTLinkMode = PPTLinkMode.Com;
+            _legacySource = LegacySource.PowerPoint;
+        }
     }
 
     public class Automation

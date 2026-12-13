@@ -5,10 +5,16 @@ using System.Text;
 namespace Ink_Canvas.Helpers
 {
     /// <summary>
-    /// 哈希计算辅助类，用于路径/标识等短字符串的 MD5 前缀哈希。
+    /// 计算路径和文稿标识的存档目录哈希。
     /// </summary>
     internal static class HashHelper
     {
+        public static string GetCustomPresentationDirectoryName(string documentKey)
+        {
+            using (var sha256 = SHA256.Create())
+                return "custom_" + BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(documentKey))).Replace("-", "");
+        }
+
         /// <summary>
         /// 对给定路径字符串计算 MD5 哈希，返回前 8 位十六进制字符串。
         /// </summary>

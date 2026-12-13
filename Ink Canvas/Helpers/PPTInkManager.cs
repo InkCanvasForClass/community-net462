@@ -1,5 +1,6 @@
 using InkCanvasLinkage.Core;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Windows.Ink;
 
@@ -14,12 +15,13 @@ namespace Ink_Canvas.Helpers
         public bool IsAutoSaveEnabled { get; set; } = true;
         public string AutoSaveLocation { get; set; } = "";
         public StrokeCollection CurrentStrokes { get; private set; } = new StrokeCollection();
+        // A custom source may report pages without a total, so zero means unknown here.
+        private bool TotalSlidesKnown => _presentationSlideCount > 0;
         #endregion
 
         #region Private Fields
-        private MemoryStream[] _memoryStreams;
-        private const int DefaultMaxSlides = 100;
-        private int _maxSlides = DefaultMaxSlides;
+        // Sparse page cache: custom sources may know a page without knowing the slide total.
+        private readonly Dictionary<int, MemoryStream> _memoryStreams = new Dictionary<int, MemoryStream>();
         private string _currentPresentationId = "";
         private int _presentationSlideCount;
         private readonly object _lockObject = new object();
@@ -45,27 +47,10 @@ namespace Ink_Canvas.Helpers
 
         #region Constructor
         /// <summary>
-        /// 初始化 PPTInkManager 实例并为内部内存流分配初始容量以跟踪默认最大幻灯片数加上备用槽位。
+        /// 初始化 PPTInkManager 实例。页缓存按需创建，不再预分配固定页数数组。
         /// </summary>
         public PPTInkManager()
         {
-            InitializeMemoryStreams(DefaultMaxSlides + 2);
-        }
-
-        /// <summary>
-        /// 根据指定容量初始化用于存储每页墨迹的内存流数组。
-        /// </summary>
-        /// <param name="capacity">期望的数组容量；如果小于 2，则会使用 2 作为最小容量。</param>
-        private void InitializeMemoryStreams(int capacity)
-        {
-            if (_memoryStreams != null)
-            {
-                for (int i = 0; i < _memoryStreams.Length; i++)
-                {
-                    try { _memoryStreams[i]?.Dispose(); } catch (Exception ex) { LogHelper.WriteLogToFile($"InitializeMemoryStreams 释放内存流 {i} 失败: {ex}", LogHelper.LogType.Warning); }
-                }
-            }
-            _memoryStreams = new MemoryStream[Math.Max(2, capacity)];
         }
         #endregion
 
@@ -97,12 +82,7 @@ namespace Ink_Canvas.Helpers
 
                     _currentPresentationId = GeneratePresentationId(presentation);
 
-                    int slideCount = presentation.TotalSlides;
-                    _presentationSlideCount = slideCount;
-
-                    int capacity = slideCount + 2;
-                    _maxSlides = Math.Max(_maxSlides, slideCount);
-                    _memoryStreams = new MemoryStream[capacity];
+                    _presentationSlideCount = presentation.TotalSlides;
 
                     if (IsAutoSaveEnabled && !string.IsNullOrEmpty(AutoSaveLocation))
                         LoadSavedStrokes();
@@ -114,6 +94,18 @@ namespace Ink_Canvas.Helpers
             }
         }
 
+        /// <summary>返回当前内存中已有墨迹的页码（从 1 开始），用于总页数未知时逐页保存/恢复。</summary>
+        public IReadOnlyList<int> GetStoredPageIndexes()
+        {
+            ThrowIfDisposed();
+            lock (_lockObject)
+            {
+                var pages = new List<int>(_memoryStreams.Keys);
+                pages.Sort();
+                return pages;
+            }
+        }
+
         /// <summary>更新同一文稿的页数，保留已有墨迹及保存目录。</summary>
         public void UpdateSlideCount(int slideCount)
         {
@@ -121,10 +113,7 @@ namespace Ink_Canvas.Helpers
             if (slideCount < 0 || slideCount > int.MaxValue - 2) throw new ArgumentOutOfRangeException(nameof(slideCount));
             lock (_lockObject)
             {
-                if (slideCount + 2 > _memoryStreams.Length)
-                    Array.Resize(ref _memoryStreams, slideCount + 2);
                 _presentationSlideCount = slideCount;
-                _maxSlides = Math.Max(_maxSlides, slideCount);
             }
         }
 
@@ -146,7 +135,6 @@ namespace Ink_Canvas.Helpers
                 try
                 {
                     if (!CanWriteInk(slideIndex)) return;
-                    if (slideIndex >= _memoryStreams.Length) return;
 
                     ReplaceSlideStream(slideIndex, strokes);
                     CheckAndPerformMemoryCleanup();
@@ -175,7 +163,6 @@ namespace Ink_Canvas.Helpers
             {
                 try
                 {
-                    if (slideIndex >= _memoryStreams.Length) return;
                     ReplaceSlideStream(slideIndex, strokes);
                     LogHelper.WriteLogToFile($"已强制保存第{slideIndex}页墨迹", LogHelper.LogType.Trace);
                 }
@@ -203,10 +190,10 @@ namespace Ink_Canvas.Helpers
             {
                 try
                 {
-                    if (slideIndex < _memoryStreams.Length && _memoryStreams[slideIndex] != null && _memoryStreams[slideIndex].Length > 0)
+                    if (_memoryStreams.TryGetValue(slideIndex, out var stream) && stream.Length > 0)
                     {
-                        _memoryStreams[slideIndex].Position = 0;
-                        return new StrokeCollection(_memoryStreams[slideIndex]);
+                        stream.Position = 0;
+                        return new StrokeCollection(stream);
                     }
                 }
                 catch (Exception ex)
@@ -261,7 +248,7 @@ namespace Ink_Canvas.Helpers
             ThrowIfDisposed();
             lock (_lockObject)
             {
-                if (slideIndex <= 0 || slideIndex > _presentationSlideCount || string.IsNullOrEmpty(AutoSaveLocation)
+                if (slideIndex <= 0 || (TotalSlidesKnown && slideIndex > _presentationSlideCount) || string.IsNullOrEmpty(AutoSaveLocation)
                     || string.IsNullOrEmpty(_currentPresentationId)) return;
                 try
                 {
@@ -281,7 +268,9 @@ namespace Ink_Canvas.Helpers
         /// 仅在 IsAutoSaveEnabled 为真、AutoSaveLocation 已设置且文稿已初始化时执行。会在演示文稿专属文件夹中写入按页编号的墨迹文件（带 `.icstk` 扩展名）和可选的 Position 文件；单页保存失败会记录错误并继续处理其他页。
         /// </remarks>
         /// <param name="currentSlideIndex">当前播放的页码；如果大于 0 则以此值写入 Position 文件，否则使用当前被锁定的页码或最后切换的页码作为保存位置。</param>
-        public void SaveAllStrokesToFile(int currentSlideIndex = -1)
+        public void SaveAllStrokesToFile(int currentSlideIndex = -1) => SaveAllStrokesToFile(currentSlideIndex, true);
+
+        internal void SaveAllStrokesToFile(int currentSlideIndex, bool savePlaybackPosition)
         {
             ThrowIfDisposed();
             if (!IsAutoSaveEnabled || string.IsNullOrEmpty(AutoSaveLocation) || string.IsNullOrEmpty(_currentPresentationId)) return;
@@ -294,19 +283,24 @@ namespace Ink_Canvas.Helpers
                     if (!Directory.Exists(folderPath))
                         Directory.CreateDirectory(folderPath);
 
-                    int positionToSave = currentSlideIndex > 0 ? currentSlideIndex : (_lockedSlideIndex > 0 ? _lockedSlideIndex : _lastSwitchSlideIndex);
-                    SavePlaybackPosition(positionToSave);
-
-                    for (int i = 1; i <= _presentationSlideCount && i < _memoryStreams.Length; i++)
+                    if (savePlaybackPosition)
                     {
-                        if (_memoryStreams[i] == null) continue;
+                        int positionToSave = currentSlideIndex > 0 ? currentSlideIndex : (_lockedSlideIndex > 0 ? _lockedSlideIndex : _lastSwitchSlideIndex);
+                        SavePlaybackPosition(positionToSave);
+                    }
+
+                    foreach (var page in new List<int>(_memoryStreams.Keys))
+                    {
+                        int i = page;
+                        var stream = _memoryStreams[i];
+                        if (stream == null) continue;
                         try
                         {
-                            if (_memoryStreams[i].Length > 8)
+                            if (stream.Length > 8)
                             {
-                                _memoryStreams[i].Position = 0;
-                                byte[] buf = new byte[_memoryStreams[i].Length];
-                                int read = _memoryStreams[i].Read(buf, 0, buf.Length);
+                                stream.Position = 0;
+                                byte[] buf = new byte[stream.Length];
+                                int read = stream.Read(buf, 0, buf.Length);
                                 if (read > 0)
                                 {
                                     string basePath = Path.Combine(folderPath, i.ToString("0000"));
@@ -358,15 +352,15 @@ namespace Ink_Canvas.Helpers
                     {
                         string nameWithoutExt = Path.GetFileNameWithoutExtension(file.Name);
                         if (!int.TryParse(nameWithoutExt, out int slideIndex) || slideIndex <= 0) continue;
-                        if (slideIndex >= _memoryStreams.Length) continue;
 
                         try
                         {
                             byte[] bytes = File.ReadAllBytes(file.FullName);
                             if (bytes.Length > 8)
                             {
-                                _memoryStreams[slideIndex] = new MemoryStream(bytes);
-                                _memoryStreams[slideIndex].Position = 0;
+                                var stream = new MemoryStream(bytes);
+                                stream.Position = 0;
+                                _memoryStreams[slideIndex] = stream;
                                 loadedCount++;
                             }
                         }
@@ -391,7 +385,7 @@ namespace Ink_Canvas.Helpers
         /// </summary>
         /// <remarks>
         /// 清除并释放当前演示文稿所有幻灯片的墨迹数据和相关内存资源。
-        /// 该方法在内部加锁以保证线程安全；会处置并清空所有内部存储的墨迹流、重建内部流数组并清空 CurrentStrokes。
+        /// 该方法在内部加锁以保证线程安全；会处置并清空稀疏页缓存，并清空 CurrentStrokes。
         /// </remarks>
         public void ClearAllStrokes()
         {
@@ -399,6 +393,41 @@ namespace Ink_Canvas.Helpers
             lock (_lockObject)
             {
                 ClearAllStrokesInternal();
+            }
+        }
+
+        internal void ReplaceAllSlideStrokes(IReadOnlyDictionary<int, StrokeCollection> restoredPages)
+        {
+            ThrowIfDisposed();
+            lock (_lockObject)
+            {
+                var previousPages = new HashSet<int>(_memoryStreams.Keys);
+                if (!string.IsNullOrEmpty(AutoSaveLocation) && !string.IsNullOrEmpty(_currentPresentationId))
+                {
+                    string folder = GetPresentationFolderPath();
+                    if (Directory.Exists(folder))
+                        foreach (string file in Directory.EnumerateFiles(folder, "*" + StrokeFileExtension))
+                            if (int.TryParse(Path.GetFileNameWithoutExtension(file), out int page) && page > 0)
+                                previousPages.Add(page);
+                }
+
+                var replacement = new Dictionary<int, MemoryStream>();
+                try
+                {
+                    foreach (var entry in restoredPages)
+                        replacement.Add(entry.Key, CreateSlideStream(entry.Value));
+                    // Empty streams are deletion markers for the next autosave.
+                    foreach (int page in previousPages)
+                        if (!replacement.ContainsKey(page)) replacement.Add(page, new MemoryStream());
+                }
+                catch
+                {
+                    foreach (var stream in replacement.Values) stream.Dispose();
+                    throw;
+                }
+
+                ClearAllStrokesInternal();
+                foreach (var entry in replacement) _memoryStreams.Add(entry.Key, entry.Value);
             }
         }
 
@@ -450,34 +479,37 @@ namespace Ink_Canvas.Helpers
         #region Private Helpers
 
         /// <summary>
-        /// 释放并清除类内用于存储各页墨迹的所有内存流，清空当前画笔集合，并重置内部内存流数组容量为 _maxSlides + 2。
+        /// 释放并清除类内用于存储各页墨迹的所有内存流，并清空当前画笔集合。
         /// </summary>
         /// <remarks>
-        /// - 会逐个释放已存在的 MemoryStream（忽略释放过程中的异常），并将对应槽位设为 null。
-        /// - 会清空 CurrentStrokes 集合。 
-        /// - 会记录一条跟踪日志，指示已完成清除操作。
+        /// - 会逐个释放已存在的 MemoryStream（忽略释放过程中的异常），并清空稀疏页缓存。
+        /// - 会清空 CurrentStrokes 集合。
         /// </remarks>
         private void ClearAllStrokesInternal()
         {
-            if (_memoryStreams != null)
+            foreach (var item in _memoryStreams)
             {
-                for (int i = 0; i < _memoryStreams.Length; i++)
-                {
-                    try { _memoryStreams[i]?.Dispose(); }
-                    catch (Exception ex) { LogHelper.WriteLogToFile($"释放内存流 {i} 失败: {ex}", LogHelper.LogType.Warning); }
-                    finally { _memoryStreams[i] = null; }
-                }
-                _memoryStreams = new MemoryStream[_maxSlides + 2];
+                try { item.Value?.Dispose(); }
+                catch (Exception ex) { LogHelper.WriteLogToFile($"释放内存流 {item.Key} 失败: {ex}", LogHelper.LogType.Warning); }
             }
+            _memoryStreams.Clear();
             CurrentStrokes?.Clear();
         }
 
         /// <summary>
-        /// 用指定的笔迹集合替换内部存储中对应幻灯片索引的内存流：释放（并忽略释放错误）旧流，将 <paramref name="strokes"/> 序列化到新的 <see cref="MemoryStream"/> 并保存回内部数组。
+        /// 用指定的笔迹集合替换内部存储中对应幻灯片索引的内存流：释放（并忽略释放错误）旧流，将 <paramref name="strokes"/> 序列化到新的 <see cref="MemoryStream"/> 并保存到稀疏页缓存。
         /// </summary>
-        /// <param name="slideIndex">要替换的幻灯片索引（内部内存流数组的索引）。</param>
+        /// <param name="slideIndex">要替换的幻灯片页码（从 1 开始）。</param>
         /// <param name="strokes">要序列化并保存到内存流的笔迹集合。</param>
         private void ReplaceSlideStream(int slideIndex, StrokeCollection strokes)
+        {
+            var ms = CreateSlideStream(strokes);
+            if (_memoryStreams.TryGetValue(slideIndex, out var old))
+                try { old?.Dispose(); } catch (Exception ex) { LogHelper.WriteLogToFile($"释放旧内存流失败: {ex}", LogHelper.LogType.Warning); }
+            _memoryStreams[slideIndex] = ms;
+        }
+
+        private static MemoryStream CreateSlideStream(StrokeCollection strokes)
         {
             var ms = new MemoryStream();
             try
@@ -486,8 +518,7 @@ namespace Ink_Canvas.Helpers
             }
             catch { ms.Dispose(); throw; }
             ms.Position = 0;
-            try { _memoryStreams[slideIndex]?.Dispose(); } catch (Exception ex) { LogHelper.WriteLogToFile($"释放旧内存流失败: {ex}", LogHelper.LogType.Warning); }
-            _memoryStreams[slideIndex] = ms;
+            return ms;
         }
 
         /// <summary>
@@ -519,11 +550,8 @@ namespace Ink_Canvas.Helpers
                 if (now - _lastMemoryCleanup < TimeSpan.FromMinutes(MemoryCleanupIntervalMinutes)) return;
 
                 long currentMemoryUsage = 0;
-                if (_memoryStreams != null)
-                {
-                    for (int i = 0; i < _memoryStreams.Length; i++)
-                        if (_memoryStreams[i] != null) currentMemoryUsage += _memoryStreams[i].Length;
-                }
+                foreach (var stream in _memoryStreams.Values)
+                    if (stream != null) currentMemoryUsage += stream.Length;
                 _totalMemoryUsage = currentMemoryUsage;
 
                 if (currentMemoryUsage > MaxMemoryUsageBytes)
@@ -543,22 +571,23 @@ namespace Ink_Canvas.Helpers
         /// 清理不活跃幻灯片的内存化墨迹数据以回收内存空间。
         /// </summary>
         /// <remarks>
-        /// 将释放除当前锁定幻灯片与最近切换幻灯片之外的每页内存流（若存在），并将对应数组项设为 null；完成后若有释放，会记录已清理页数与释放的总大小（KB）。
+        /// 将释放除当前锁定幻灯片与最近切换幻灯片之外的每页内存流（若存在），并从稀疏页缓存中移除；完成后若有释放，会记录已清理页数与释放的总大小（KB）。
         /// </remarks>
         private void CleanupInactiveSlideStrokes()
         {
-            if (_memoryStreams == null) return;
             int cleaned = 0;
             long freed = 0;
-            for (int i = 0; i < _memoryStreams.Length; i++)
+            foreach (var page in new List<int>(_memoryStreams.Keys))
             {
+                int i = page;
                 if (i == _lockedSlideIndex || i == _lastSwitchSlideIndex) continue;
-                if (_memoryStreams[i] != null)
+                var stream = _memoryStreams[i];
+                if (stream != null)
                 {
-                    long len = _memoryStreams[i].Length;
-                    try { _memoryStreams[i].Dispose(); freed += len; cleaned++; }
+                    long len = stream.Length;
+                    try { stream.Dispose(); freed += len; cleaned++; }
                     catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-                    finally { _memoryStreams[i] = null; }
+                    finally { _memoryStreams.Remove(i); }
                 }
             }
             if (cleaned > 0)
@@ -574,6 +603,9 @@ namespace Ink_Canvas.Helpers
             try
             {
                 string path = presentation.FullName;
+                // Custom sources use a stable sourceId/documentId URI; display name and known total can change.
+                if (!string.IsNullOrEmpty(path) && path.StartsWith("custom://", StringComparison.Ordinal))
+                    return HashHelper.GetCustomPresentationDirectoryName(path);
                 if (string.IsNullOrEmpty(path)) return $"{presentation.Name}_{presentation.TotalSlides}";
                 string hash = HashHelper.GetFileHash(path);
                 return $"{presentation.Name}_{presentation.TotalSlides}_{hash}";

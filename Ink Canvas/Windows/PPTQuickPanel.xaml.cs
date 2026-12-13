@@ -279,7 +279,7 @@ namespace Ink_Canvas.Windows
             }
         }
 
-        private void OnPresentationSourceChanged() => SubscribeToPPTEvents(_mainWindow?.PresentationLink?.HasSource == true);
+        private void OnPresentationSourceChanged() => SubscribeToPPTEvents(_mainWindow?.PresentationLink?.Source != null);
 
         private void SubscribeToPPTEvents(bool attached)
         {

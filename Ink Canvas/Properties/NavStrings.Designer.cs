@@ -206,6 +206,10 @@ namespace Ink_Canvas.Properties
 
         public static string Nav_Linkage_Tooltip => ResourceManager.GetString(nameof(Nav_Linkage_Tooltip), _resourceCulture);
 
+        public static string Nav_OtherLinkageSources => ResourceManager.GetString(nameof(Nav_OtherLinkageSources), _resourceCulture);
+
+        public static string Nav_OtherLinkageSources_Tooltip => ResourceManager.GetString(nameof(Nav_OtherLinkageSources_Tooltip), _resourceCulture);
+
         public static string Nav_FloatingBar => ResourceManager.GetString(nameof(Nav_FloatingBar), _resourceCulture);
 
         public static string Nav_FloatingBar_Tooltip => ResourceManager.GetString(nameof(Nav_FloatingBar_Tooltip), _resourceCulture);

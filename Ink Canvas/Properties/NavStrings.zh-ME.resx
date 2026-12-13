@@ -388,6 +388,12 @@
     <value>聯動</value>
   </data>
   <data name="Nav_Linkage_Tooltip" xml:space="preserve">
-    <value>PPT聯動設定</value>
+    <value>演示聯動設定</value>
+  </data>
+  <data name="Nav_OtherLinkageSources" xml:space="preserve">
+    <value>其他聯動源</value>
+  </data>
+  <data name="Nav_OtherLinkageSources_Tooltip" xml:space="preserve">
+    <value>選擇聯動源及查看外部程式的接入資訊</value>
   </data>
 </root>

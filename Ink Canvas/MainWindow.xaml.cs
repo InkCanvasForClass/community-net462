@@ -2651,12 +2651,7 @@ namespace Ink_Canvas
 
             EnsureAutoSavePathValid();
 
-            // PPT 管理器仅在启用 PowerPoint 支持时初始化（关闭时不做任何 PPT 相关启动工作）。
-            if (Settings.PowerPointSettings.PowerPointSupport)
-            {
-                InitializePPTManagers();
-                StartPPTMonitoring();
-            }
+            StartPPTMonitoring();
 
             try
             {
@@ -2668,11 +2663,6 @@ namespace Ink_Canvas
             catch (Exception ex)
             {
                 LogHelper.WriteLogToFile($"初始化窗口概览模型失败: {ex.Message}", LogHelper.LogType.Error);
-            }
-
-            if (Settings.PowerPointSettings.EnablePowerPointEnhancement)
-            {
-                StartPowerPointProcessMonitoring();
             }
 
             if (_pendingStartupAutoUpdateCheck && Settings.Startup?.IsAutoUpdate == true)

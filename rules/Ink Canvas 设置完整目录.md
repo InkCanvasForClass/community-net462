@@ -185,12 +185,16 @@
 │           └── SettingsExpander: 线段端点吸附 → ToggleSwitch（开则展开）
 │               └── SettingsCard: 吸附距离 → Slider
 ├── 联动
+│   ├── 其他联动源
+│   │   ├── LabeledSettingsCard: PowerPoint 联动 → ToggleSwitch
+│   │   ├── LabeledSettingsCard: 自定义联动源 → ToggleSwitch
+│   │   ├── SettingsCard: 自定义源接入地址（只读）
+│   │   └── SettingsCard: 自定义源连接状态
 │   └── PPT联动
 │       ├── TextBlock "PPT联动"
-│       │   ├── LabeledSettingsCard: 支持 PowerPoint → ToggleSwitch
+│       │   ├── SettingsCard: PPT 架构切换 → ComboBox（COM / ROT / Agent）
 │       │   ├── LabeledSettingsCard: PPT增强 → ToggleSwitch
 │       │   ├── LabeledSettingsCard: 跳过动画 → ToggleSwitch
-│       │   ├── LabeledSettingsCard: 使用 Rot PPT 链接 → ToggleSwitch
 │       │   ├── LabeledSettingsCard: 支持 WPS → ToggleSwitch
 │       │   └── LabeledSettingsCard: 杀死 WPP 进程 → ToggleSwitch
 │       ├── TextBlock "翻页按钮"

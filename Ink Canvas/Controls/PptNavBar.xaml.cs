@@ -51,7 +51,18 @@ namespace Ink_Canvas.Controls
         public void RefreshNavigationVisibility()
         {
             if (IsNavigationVisible) Helpers.AnimationsHelper.ShowWithFadeIn(this);
-            else Visibility = Visibility.Collapsed;
+            else
+            {
+                if (_lastDown != null)
+                {
+                    _lastDown = null;
+                    SetFeedback(PreviousButtonFeedbackBorder, 0);
+                    SetFeedback(NextButtonFeedbackBorder, 0);
+                    SetFeedback(PageButtonFeedbackBorder, 0);
+                    PressEnded?.Invoke(this, EventArgs.Empty);
+                }
+                Visibility = Visibility.Collapsed;
+            }
         }
 
         public static readonly DependencyProperty PreviousCommandProperty = DependencyProperty.Register(nameof(PreviousCommand), typeof(ICommand), typeof(PPTNavBar));
@@ -275,16 +286,8 @@ namespace Ink_Canvas.Controls
 
         private void RefreshPageText()
         {
-            if (CurrentSlide > 0 && TotalSlides > 0)
-            {
-                PageNowText.Text = CurrentSlide.ToString();
-                PageTotalText.Text = $"/ {TotalSlides}";
-            }
-            else
-            {
-                PageNowText.Text = "?";
-                PageTotalText.Text = "/ ?";
-            }
+            PageNowText.Text = CurrentSlide > 0 ? CurrentSlide.ToString() : "?";
+            PageTotalText.Text = TotalSlides > 0 ? $"/ {TotalSlides}" : string.Empty;
             SyncPreviewSelection();
         }
 
@@ -354,6 +357,7 @@ namespace Ink_Canvas.Controls
 
         private void PageButton_MouseDown(object sender, MouseButtonEventArgs e)
         {
+            if (PageCommand?.CanExecute((int)Direction) != true) return;
             _lastDown = sender;
             SetFeedback(PageButtonFeedbackBorder, 0.15);
         }

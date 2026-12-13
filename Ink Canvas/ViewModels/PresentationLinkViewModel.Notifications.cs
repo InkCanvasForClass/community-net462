@@ -13,7 +13,7 @@ namespace Ink_Canvas.ViewModels
 
         public async Task NavigateOnSlideShowBeginAsync(PresentationLinkState state)
         {
-            if (AlwaysGoToFirstPageOnReenter && IsCurrentSession(state))
+            if (AlwaysGoToFirstPageOnReenter && CanGoTo && IsCurrentSession(state))
             {
                 bool navigated = await NavigateToSlideAsync(1);
                 if (IsCurrentSession(state)) _host?.NavigationCompleted(navigated, SkipAnimationsWhenNavigating);
@@ -26,13 +26,13 @@ namespace Ink_Canvas.ViewModels
             try
             {
                 if (AlwaysGoToFirstPageOnReenter) await NavigateOnSlideShowBeginAsync(state);
-                else if (NotifyPreviousPage)
+                else if (NotifyPreviousPage && CanGoTo)
                 {
                     int page = 0;
                     try { page = await _host.ReadPlaybackPositionAsync(state.Presentation); }
                     catch (Exception ex) { _error?.Invoke(ex); }
                     if (!IsCurrentSession(state)) return;
-                    if (page > 0 && page <= state.TotalSlides
+                    if (CanGoTo && page > 0 && (TotalSlides <= 0 || page <= TotalSlides)
                         && await _host.ConfirmAsync(string.Format(Properties.PPTStrings.PPT_RememberLastPage_Prompt, page))
                         && IsCurrentSession(state))
                     {

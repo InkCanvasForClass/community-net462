@@ -1,4 +1,3 @@
-using Ink_Canvas.Helpers;
 using Ink_Canvas.Windows.SettingsViews.Helpers;
 using System;
 using System.Windows;
@@ -34,7 +33,6 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
             _isLoaded = false;
             var ppt = SettingsManager.Settings.PowerPointSettings;
 
-            CardSupportPowerPoint.IsOn = ppt.PowerPointSupport;
             ComboBoxPPTArchitecture.SelectedIndex = (int)ppt.PPTLinkMode;
             CardPowerPointEnhancement.IsOn = ppt.EnablePowerPointEnhancement;
             CardSkipAnimationsWhenGoNext.IsOn = ppt.SkipAnimationsWhenGoNext;
@@ -67,48 +65,38 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
 
         private void UpdatePPTArchitectureDependentCards()
         {
-            CardPPTArchitecture.Description = SettingsManager.Settings.PowerPointSettings.PPTLinkMode == PPTLinkMode.Agent
+            var mode = SettingsManager.Settings.PowerPointSettings.PPTLinkMode;
+            CardPPTArchitecture.Description = mode == PPTLinkMode.Agent
                 ? Properties.PPTStrings.PPTAgentArchitectureHint : null;
-            bool isComArchitecture = SettingsManager.Settings.PowerPointSettings.PPTLinkMode == PPTLinkMode.Com;
+            bool isComArchitecture = mode == PPTLinkMode.Com;
             var visibility = isComArchitecture ? Visibility.Visible : Visibility.Collapsed;
             CardPowerPointEnhancement.Visibility = visibility;
             CardSupportWPS.Visibility = visibility;
             CardEnableWppProcessKill.Visibility = visibility;
         }
 
-        private void ToggleSwitchSupportPowerPoint_Toggled(object sender, RoutedEventArgs e)
-        {
-            if (!_isLoaded) return;
-            var ppt = SettingsManager.Settings.PowerPointSettings;
-            ppt.PowerPointSupport = CardSupportPowerPoint.IsOn;
-            if (!ppt.PowerPointSupport && ppt.IsSupportWPS)
-            {
-                ppt.IsSupportWPS = false;
-                CardSupportWPS.IsOn = false;
-            }
-            SettingsManager.SaveSettingsToFile();
-            SettingsActionHub.OnPPTSupportChanged(CardSupportPowerPoint.IsOn);
-        }
-
         private void ToggleSwitchPowerPointEnhancement_Toggled(object sender, RoutedEventArgs e)
         {
             if (!_isLoaded) return;
             var ppt = SettingsManager.Settings.PowerPointSettings;
+            if (ppt.EnablePowerPointEnhancement == CardPowerPointEnhancement.IsOn) return;
             ppt.EnablePowerPointEnhancement = CardPowerPointEnhancement.IsOn;
             if (ppt.EnablePowerPointEnhancement)
             {
                 ppt.IsSupportWPS = false;
+                _isLoaded = false;
                 CardSupportWPS.IsOn = false;
+                _isLoaded = true;
             }
             SettingsManager.SaveSettingsToFile();
-            SettingsActionHub.OnPPTEnhancementChanged(CardPowerPointEnhancement.IsOn);
+            SettingsActionHub.OnPresentationLinkSourcesChanged();
         }
 
         private void ComboBoxPPTArchitecture_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (!_isLoaded) return;
+            if (!_isLoaded || ComboBoxPPTArchitecture.SelectedIndex < 0) return;
             var ppt = SettingsManager.Settings.PowerPointSettings;
-            var selectedMode = (PPTLinkMode)Math.Max(0, ComboBoxPPTArchitecture.SelectedIndex);
+            var selectedMode = (PPTLinkMode)ComboBoxPPTArchitecture.SelectedIndex;
             if (ppt.PPTLinkMode == selectedMode) return;
 
             ppt.PPTLinkMode = selectedMode;
@@ -116,46 +104,44 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
             {
                 ppt.EnablePowerPointEnhancement = false;
                 ppt.IsSupportWPS = false;
+                _isLoaded = false;
                 CardPowerPointEnhancement.IsOn = false;
                 CardSupportWPS.IsOn = false;
+                _isLoaded = true;
             }
             UpdatePPTArchitectureDependentCards();
             SettingsManager.SaveSettingsToFile();
-            try
-            {
-                SettingsActionHub.OnPPTLinkModeChanged();
-            }
-            catch (Exception ex) { LogHelper.WriteLogToFile($"切换 PPT 联动架构失败: {ex}", LogHelper.LogType.Error); }
+            SettingsActionHub.OnPresentationLinkSourcesChanged();
         }
 
         private void ToggleSwitchSkipAnimationsWhenGoNext_Toggled(object sender, RoutedEventArgs e)
         {
             if (!_isLoaded) return;
-            SettingsManager.Settings.PowerPointSettings.SkipAnimationsWhenGoNext = CardSkipAnimationsWhenGoNext.IsOn;
+            var ppt = SettingsManager.Settings.PowerPointSettings;
+            if (ppt.SkipAnimationsWhenGoNext == CardSkipAnimationsWhenGoNext.IsOn) return;
+            ppt.SkipAnimationsWhenGoNext = CardSkipAnimationsWhenGoNext.IsOn;
             SettingsManager.SaveSettingsToFile();
-            SettingsActionHub.OnSkipAnimationsWhenGoNextChanged(CardSkipAnimationsWhenGoNext.IsOn);
+            SettingsActionHub.OnPresentationLinkSourcesChanged();
         }
 
         private void ToggleSwitchSupportWPS_Toggled(object sender, RoutedEventArgs e)
         {
             if (!_isLoaded) return;
             var ppt = SettingsManager.Settings.PowerPointSettings;
+            if (ppt.IsSupportWPS == CardSupportWPS.IsOn) return;
             ppt.IsSupportWPS = CardSupportWPS.IsOn;
             if (ppt.IsSupportWPS)
             {
-                if (!ppt.PowerPointSupport)
-                {
-                    ppt.PowerPointSupport = true;
-                    CardSupportPowerPoint.IsOn = true;
-                }
                 if (ppt.EnablePowerPointEnhancement)
                 {
                     ppt.EnablePowerPointEnhancement = false;
+                    _isLoaded = false;
                     CardPowerPointEnhancement.IsOn = false;
+                    _isLoaded = true;
                 }
             }
-            SettingsManager.SaveSettingsToFile();
             SettingsActionHub.OnSupportWPSChanged();
+            SettingsManager.SaveSettingsToFile();
         }
 
         private void ToggleSwitchEnableWppProcessKill_Toggled(object sender, RoutedEventArgs e)

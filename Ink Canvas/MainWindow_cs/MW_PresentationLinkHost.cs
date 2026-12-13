@@ -1,9 +1,16 @@
+using Ink_Canvas.Properties;
 using Ink_Canvas.ViewModels;
+using Ink_Canvas.Windows.SettingsViews.Helpers;
 using InkCanvasLinkage.Core;
+using iNKORE.UI.WPF.Modern.Controls;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
+using MessageBox = System.Windows.MessageBox;
 
 namespace Ink_Canvas
 {
@@ -35,7 +42,8 @@ namespace Ink_Canvas
                 if (_window._currentSlideShowPosition == state.CurrentSlide
                     && (_window.inkCanvas?.Strokes?.Count ?? 0) > Settings.Automation.MinimumAutomationStrokeNumber
                     && Settings.PowerPointSettings.IsAutoSaveScreenShotInPowerPoint && state.CurrentSlide > 0)
-                    _window.CaptureAndEnqueueScreenshotSave(true, $"{state.Presentation?.Name}/{state.CurrentSlide}");
+                    _window.CaptureAndEnqueueScreenshotSave(true,
+                        $"{SanitizePathPart(state.Presentation?.Name ?? "presentation")}/{state.CurrentSlide}");
             }
 
             public void NavigationCompleted(bool succeeded, bool skipAnimations)
@@ -57,6 +65,50 @@ namespace Ink_Canvas
                 _window.GridTransparencyFakeBackground.Background = new SolidColorBrush(_window.StringToColor("#01FFFFFF"));
                 _window.SetTransparentNotHitThrough();
                 _window.CursorIcon_Click(null, null);
+            }
+
+            public async Task<int?> RequestSlideNumberAsync(int currentSlide, int totalSlides)
+            {
+                var input = new TextBox { Text = currentSlide > 0 ? currentSlide.ToString() : string.Empty };
+                var dialog = new ContentDialog
+                {
+                    Owner = _window,
+                    Title = PPTStrings.GoToSlide,
+                    Content = input,
+                    PrimaryButtonText = CommonStrings.Common_OK,
+                    CloseButtonText = CommonStrings.Common_Cancel,
+                    DefaultButton = ContentDialogButton.Primary
+                };
+                System.Windows.Automation.AutomationProperties.SetName(input, PPTStrings.GoToSlide);
+                bool TryReadPage(out int page) => int.TryParse(input.Text, out page) && page > 0
+                    && (totalSlides <= 0 || page <= totalSlides);
+
+                dialog.IsPrimaryButtonEnabled = TryReadPage(out _);
+                input.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = TryReadPage(out _);
+                dialog.Opened += (_, _) => input.Dispatcher.InvokeAsync(() =>
+                {
+                    Keyboard.Focus(input);
+                    input.SelectAll();
+                }, DispatcherPriority.Input);
+
+                bool restoreNoFocus = Settings.Advanced.IsNoFocusMode && !WindowSettingsHelper.IsTemporarilyDisablingNoFocusMode;
+                try
+                {
+                    if (restoreNoFocus)
+                    {
+                        WindowSettingsHelper.IsTemporarilyDisablingNoFocusMode = true;
+                        WindowSettingsHelper.ApplyNoFocusMode(_window);
+                    }
+                    return await dialog.ShowAsync() == ContentDialogResult.Primary && TryReadPage(out int page) ? page : null;
+                }
+                finally
+                {
+                    if (restoreNoFocus)
+                    {
+                        WindowSettingsHelper.IsTemporarilyDisablingNoFocusMode = false;
+                        WindowSettingsHelper.ApplyNoFocusMode(_window);
+                    }
+                }
             }
 
             public async Task SlideNavigationCompletedAsync(bool activate)

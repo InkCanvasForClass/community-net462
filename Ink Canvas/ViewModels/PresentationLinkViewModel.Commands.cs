@@ -6,25 +6,25 @@ namespace Ink_Canvas.ViewModels
 {
     public sealed partial class PresentationLinkViewModel
     {
-        public void InitializeSource(PresentationLinkMode mode, PresentationLinkOptions options = null, IPresentationLinkSource source = null)
+        public void InitializeSource(IPresentationLinkSource source, PresentationLinkOptions options = null)
         {
-            if (source != null && ReferenceEquals(source, _source)) return;
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (ReferenceEquals(source, _source)) return;
             ReleaseSource();
-            var next = source ?? PresentationLinkSourceFactory.Create(mode, options);
             try
             {
                 if (options != null)
                 {
-                    next.IsSupportWPS = options.SupportWps;
-                    next.SkipAnimationsWhenNavigating = options.SkipAnimations;
+                    source.IsSupportWPS = options.SupportWps;
+                    source.SkipAnimationsWhenNavigating = options.SkipAnimations;
                 }
-                Attach(next);
+                Attach(source);
                 _ownsSource = true;
             }
             catch
             {
-                try { if (ReferenceEquals(next, _source)) Attach(null); }
-                finally { next.Dispose(); }
+                try { if (ReferenceEquals(source, _source)) Attach(null); }
+                finally { source.Dispose(); }
                 throw;
             }
         }
@@ -55,7 +55,7 @@ namespace Ink_Canvas.ViewModels
         private bool _skipAnimationsWhenNavigating;
         public bool SkipAnimationsWhenNavigating
         {
-            get => _skipAnimationsWhenNavigating;
+            get => _source is FirstConnectedPresentationLinkSource ? CommandSource?.SkipAnimationsWhenNavigating == true : _skipAnimationsWhenNavigating;
             set
             {
                 if (_source != null) _source.SkipAnimationsWhenNavigating = value;
@@ -79,8 +79,12 @@ namespace Ink_Canvas.ViewModels
             && state.PresentationSessionId != Guid.Empty && _source?.State.PresentationSessionId == state.PresentationSessionId
             && (!includeSlideShow || _source.State.SlideShowSessionId == state.SlideShowSessionId);
 
-        public Task<bool> NavigateToSlideAsync(int page) => page > 0 && page <= (_source?.State.TotalSlides ?? 0)
-            ? RunSourceAsync(source => source.TryNavigateToSlide(page)) : Task.FromResult(false);
+        public Task<bool> NavigateToSlideAsync(int page)
+        {
+            int total = _source?.State.TotalSlides ?? 0;
+            return page > 0 && CanGoTo && (total <= 0 || page <= total)
+                ? RunSourceAsync(source => source.TryNavigateToSlide(page)) : Task.FromResult(false);
+        }
 
         private async Task NavigateRelativeAsync(bool next)
         {
@@ -120,22 +124,26 @@ namespace Ink_Canvas.ViewModels
         private async Task<bool> RunSourceAsync(Func<IPresentationLinkSource, bool> operation, bool requireSlideShow = false,
             Func<PresentationLinkState, Task> before = null, Action<bool> completed = null)
         {
-            var source = _source;
-            var state = source?.State;
+            // Pin the actual backend so a queued command cannot land on its replacement.
+            var source = CommandSource;
+            var state = _source is FirstConnectedPresentationLinkSource ? State : source?.State;
             int generation = Generation;
-            if (state?.IsConnected != true || (requireSlideShow && !state.IsInSlideShow)) return false;
+            if (source == null || state?.IsConnected != true || (requireSlideShow && !state.IsInSlideShow)) return false;
             try
             {
                 await _commandGate.WaitAsync();
                 try
                 {
-                    if (!IsCurrentSession(state, generation, true) || !ReferenceEquals(source, _source)
-                        || (requireSlideShow && !source.State.IsInSlideShow)) return false;
-                    state = source.State;
+                    var latest = source.State;
+                    if (!IsCurrentSession(state, generation, true) || !ReferenceEquals(source, CommandSource)
+                        || latest.PresentationSessionId != state.PresentationSessionId
+                        || latest.SlideShowSessionId != state.SlideShowSessionId
+                        || (requireSlideShow && !latest.IsInSlideShow)) return false;
+                    state = latest;
                     if (before != null) await before(state);
                     bool result = await Task.Run(() => IsCurrentSession(state, generation, true)
-                        && ReferenceEquals(source, _source) && (!requireSlideShow || source.State.IsInSlideShow) && operation(source));
-                    if (generation != Generation || !ReferenceEquals(source, _source)) return false;
+                        && ReferenceEquals(source, CommandSource) && (!requireSlideShow || source.State.IsInSlideShow) && operation(source));
+                    if (generation != Generation || !ReferenceEquals(source, CommandSource)) return false;
                     if (source.State.PresentationSessionId != state.PresentationSessionId) return false;
                     if (source.State.SlideShowSessionId == state.SlideShowSessionId) completed?.Invoke(result);
                     if (!result) _error?.Invoke(new InvalidOperationException("Presentation operation failed."));

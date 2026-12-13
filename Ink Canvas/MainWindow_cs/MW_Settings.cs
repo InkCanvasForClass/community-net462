@@ -499,7 +499,7 @@ namespace Ink_Canvas
         public void UpdatePPTUIManagerSettings()
         {
             ApplyPresentationLinkSettings();
-            if (_pptUIManager != null && IsInPPTPresentationMode)
+            if (_pptUIManager != null)
             {
                 _pptUIManager.PPTSButtonsOption = Settings.PowerPointSettings.PPTSButtonsOption;
                 _pptUIManager.PPTBButtonsOption = Settings.PowerPointSettings.PPTBButtonsOption;
@@ -512,8 +512,11 @@ namespace Ink_Canvas
                 _pptUIManager.PPTLBButtonOpacity = Settings.PowerPointSettings.PPTLBButtonOpacity;
                 _pptUIManager.PPTRBButtonOpacity = Settings.PowerPointSettings.PPTRBButtonOpacity;
                 _pptUIManager.PPTNavBarScale = Settings.PowerPointSettings.PPTNavBarScale;
-                _pptUIManager.UpdateNavigationPanelsVisibility();
-                _pptUIManager.UpdateNavigationButtonStyles();
+                if (IsInPPTPresentationMode)
+                {
+                    _pptUIManager.UpdateNavigationPanelsVisibility();
+                    _pptUIManager.UpdateNavigationButtonStyles();
+                }
             }
         }
 

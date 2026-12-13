@@ -165,6 +165,9 @@
   <data name="ShowPageNumber" xml:space="preserve">
     <value>Show page number</value>
   </data>
+  <data name="GoToSlide" xml:space="preserve">
+    <value>Go to slide</value>
+  </data>
   <data name="ShowQuickPanelInShow" xml:space="preserve">
     <value>Show quick panel in PPT slide show</value>
   </data>
@@ -178,7 +181,31 @@
     <value>Preempt focus to skip PowerPoint animations</value>
   </data>
   <data name="SupportPowerPoint" xml:space="preserve">
-    <value>PPT integration master switch</value>
+    <value>PowerPoint integration</value>
+  </data>
+  <data name="LinkageSource" xml:space="preserve">
+    <value>Integration source</value>
+  </data>
+  <data name="LinkageSourceHint" xml:space="preserve">
+    <value>Both sources can be enabled. The first to connect stays active until it disconnects or is turned off. A connected source then takes over.</value>
+  </data>
+  <data name="CustomLinkageEndpoint" xml:space="preserve">
+    <value>Connection address</value>
+  </data>
+  <data name="CustomLinkageStatus" xml:space="preserve">
+    <value>Connection status</value>
+  </data>
+  <data name="CustomLinkageWaiting" xml:space="preserve">
+    <value>Waiting for connection</value>
+  </data>
+  <data name="CustomLinkageConnected" xml:space="preserve">
+    <value>Active</value>
+  </data>
+  <data name="CustomLinkageStandby" xml:space="preserve">
+    <value>Connected, on standby</value>
+  </data>
+  <data name="CustomLinkageDisabled" xml:space="preserve">
+    <value>Integration is off</value>
   </data>
   <data name="PPTArchitecture" xml:space="preserve">
     <value>PPT architecture</value>
@@ -194,6 +221,12 @@
   </data>
   <data name="PPTAgentArchitectureHint" xml:space="preserve">
     <value>This feature is not fully developed and may be temporarily unavailable. Use an in-process PowerPoint VSTO add-in and NamedPipe integration, without COM/ROT control in the ICC process.</value>
+  </data>
+  <data name="PPTCustomArchitecture" xml:space="preserve">
+    <value>Custom integration source</value>
+  </data>
+  <data name="PPTCustomArchitectureHint" xml:space="preserve">
+    <value>An external app connects over a local named pipe. The source declares which capabilities it supports, so a page without a known slide total still works.</value>
   </data>
   <data name="PPTAgentNotConnected" xml:space="preserve">
     <value>PPT Agent is not connected</value>

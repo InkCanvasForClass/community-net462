@@ -9,6 +9,13 @@
              d:DesignHeight="50" d:DesignWidth="200">
     <UserControl.Resources>
         <SolidColorBrush x:Key="PPTNavBarItemForeground" Color="#71717a"/>
+        <Style x:Key="PageArrowStyle" TargetType="Border">
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.35"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
         <DataTemplate x:Key="PPTPreviewItemTemplate">
             <Grid Margin="2,4">
                 <Border CornerRadius="8" Background="Transparent" Padding="6">
@@ -76,6 +83,7 @@
             <ikw:SimpleStackPanel x:Name="ButtonRow" Orientation="Horizontal"
                                   HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Border x:Name="PreviousButtonBorder" Width="50" Height="50"
+                        Style="{StaticResource PageArrowStyle}" IsEnabled="{Binding CanNavigatePrevious}"
                         MouseDown="PreviousButton_MouseDown"
                         MouseUp="PreviousButton_MouseUp"
                         MouseLeave="PreviousButton_MouseLeave"
@@ -114,6 +122,7 @@
                     </Grid>
                 </Border>
                 <Border x:Name="NextButtonBorder" Width="50" Height="50"
+                        Style="{StaticResource PageArrowStyle}" IsEnabled="{Binding CanNavigateNext}"
                         MouseDown="NextButton_MouseDown"
                         MouseUp="NextButton_MouseUp"
                         MouseLeave="NextButton_MouseLeave"

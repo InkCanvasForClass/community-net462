@@ -289,6 +289,11 @@ namespace Ink_Canvas.Helpers
         #endregion
 
         #region Private Methods
+        private Visibility GetPageButtonVisibility(char option)
+        {
+            return option == '2' ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         private void UpdateSideButtonStyles()
         {
             try
@@ -299,7 +304,7 @@ namespace Ink_Canvas.Helpers
                 var options = sideOption.ToCharArray();
 
                 // 页码按钮显示
-                var pageButtonVisibility = options[0] == '2' ? Visibility.Visible : Visibility.Collapsed;
+                var pageButtonVisibility = GetPageButtonVisibility(options[0]);
                 _mainWindow.LeftSidePanelForPPTNavigation.SetPageButtonVisibility(pageButtonVisibility);
                 _mainWindow.RightSidePanelForPPTNavigation.SetPageButtonVisibility(pageButtonVisibility);
 
@@ -328,7 +333,7 @@ namespace Ink_Canvas.Helpers
                 var options = bottomOption.ToCharArray();
 
                 // 页码按钮显示
-                var pageButtonVisibility = options[0] == '2' ? Visibility.Visible : Visibility.Collapsed;
+                var pageButtonVisibility = GetPageButtonVisibility(options[0]);
                 _mainWindow.LeftBottomPanelForPPTNavigation.SetPageButtonVisibility(pageButtonVisibility);
                 _mainWindow.RightBottomPanelForPPTNavigation.SetPageButtonVisibility(pageButtonVisibility);
 

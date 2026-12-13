@@ -165,6 +165,9 @@
   <data name="ShowPageNumber" xml:space="preserve">
     <value>显示页码</value>
   </data>
+  <data name="GoToSlide" xml:space="preserve">
+    <value>跳转到指定页</value>
+  </data>
   <data name="ShowQuickPanelInShow" xml:space="preserve">
     <value>PPT 放映时显示快速面板</value>
   </data>
@@ -178,7 +181,31 @@
     <value>抢占焦点放映（用于跳过 PPT 动画）</value>
   </data>
   <data name="SupportPowerPoint" xml:space="preserve">
-    <value>PPT联动总开关</value>
+    <value>PowerPoint 联动</value>
+  </data>
+  <data name="LinkageSource" xml:space="preserve">
+    <value>联动源</value>
+  </data>
+  <data name="LinkageSourceHint" xml:space="preserve">
+    <value>两个来源可同时启用。先连接的来源负责联动，断开或关闭后由已连接的来源接手。</value>
+  </data>
+  <data name="CustomLinkageEndpoint" xml:space="preserve">
+    <value>接入地址</value>
+  </data>
+  <data name="CustomLinkageStatus" xml:space="preserve">
+    <value>连接状态</value>
+  </data>
+  <data name="CustomLinkageWaiting" xml:space="preserve">
+    <value>等待连接</value>
+  </data>
+  <data name="CustomLinkageConnected" xml:space="preserve">
+    <value>联动中</value>
+  </data>
+  <data name="CustomLinkageStandby" xml:space="preserve">
+    <value>已连接，等待接手</value>
+  </data>
+  <data name="CustomLinkageDisabled" xml:space="preserve">
+    <value>联动已关闭</value>
   </data>
   <data name="PPTArchitecture" xml:space="preserve">
     <value>PPT 架构切换</value>
@@ -194,6 +221,12 @@
   </data>
   <data name="PPTAgentArchitectureHint" xml:space="preserve">
     <value>该功能尚未开发完全，可能暂时不可用。通过 PowerPoint 内部 VSTO 插件和 NamedPipe 独立联动，不使用 ICC 进程内 COM/ROT 控制。</value>
+  </data>
+  <data name="PPTCustomArchitecture" xml:space="preserve">
+    <value>自定义联动源</value>
+  </data>
+  <data name="PPTCustomArchitectureHint" xml:space="preserve">
+    <value>由外部程序通过本机命名管道主动接入。来源会声明自己支持的能力，例如只提供当前页、不提供总页数也能正常使用。</value>
   </data>
   <data name="PPTAgentNotConnected" xml:space="preserve">
     <value>PPT Agent 未连接</value>

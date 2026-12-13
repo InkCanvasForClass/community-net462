@@ -27,6 +27,7 @@ namespace Ink_Canvas.ViewModels
         private IPresentationLinkSource _source;
         private Action _detachSource;
         private PresentationLinkState _state = new PresentationLinkState(false, false, 0, 0);
+        private PresentationCapabilities _capabilities;
         private IList<PresentationPreviewItem> _previewItems;
         private bool _ownsSource;
         private readonly SemaphoreSlim _commandGate = new SemaphoreSlim(1, 1);
@@ -36,8 +37,8 @@ namespace Ink_Canvas.ViewModels
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _error = error;
             _host = host;
-            PreviousCommand = new AsyncRelayCommand(() => NavigateRelativeAsync(false), () => IsConnected && IsInSlideShow);
-            NextCommand = new AsyncRelayCommand(() => NavigateRelativeAsync(true), () => IsConnected && IsInSlideShow);
+            PreviousCommand = new AsyncRelayCommand(() => NavigateRelativeAsync(false), () => IsConnected && IsInSlideShow && CanNavigatePrevious);
+            NextCommand = new AsyncRelayCommand(() => NavigateRelativeAsync(true), () => IsConnected && IsInSlideShow && CanNavigateNext);
             NavigateCommand = new AsyncRelayCommand<int>(async page =>
             {
                 var state = _source?.State;
@@ -45,13 +46,12 @@ namespace Ink_Canvas.ViewModels
                 await NavigateToSlideAsync(page);
                 if (IsCurrentSession(state, generation, true)) CollapsePreview();
             },
-                page => IsConnected && page > 0 && page <= TotalSlides);
-            ShowNavigationCommand = new AsyncRelayCommand<int>(ShowNavigationAsync,
-                _ => PageNavigationEnabled && IsConnected && IsInSlideShow);
+                page => IsConnected && page > 0 && CanGoTo && (TotalSlides <= 0 || page <= TotalSlides));
+            ShowNavigationCommand = new AsyncRelayCommand<int>(ShowNavigationAsync, _ => CanOpenPageNavigation);
             StartSlideShowCommand = new AsyncRelayCommand(() => RunSourceAsync(source => source.TryStartSlideShow()),
-                () => IsConnected && !IsInSlideShow);
+                () => IsConnected && !IsInSlideShow && CanStartShow);
             EndSlideShowCommand = new AsyncRelayCommand(() => RunSourceAsync(source => source.TryEndSlideShow(), true,
-                _ => _host?.BeforeEndSlideShowAsync() ?? Task.CompletedTask), () => IsConnected && IsInSlideShow);
+                _ => _host?.BeforeEndSlideShowAsync() ?? Task.CompletedTask), () => IsConnected && IsInSlideShow && CanEndShow);
             ReloadCommand = new AsyncRelayCommand(ReloadAsync, () => HasSource);
         }
 
@@ -61,9 +61,16 @@ namespace Ink_Canvas.ViewModels
         public bool IsConnected => _state.IsConnected;
         public bool IsInSlideShow => _state.IsInSlideShow;
         public PresentationMetadata Presentation => _state.Presentation;
-        public PresentationCapabilities Capabilities => _source?.Capabilities ?? PresentationCapabilities.None;
+        public PresentationCapabilities Capabilities => _capabilities;
+        public bool HasCurrentPage => Capabilities.HasFlag(PresentationCapabilities.CurrentPage);
+        public bool HasTotalPages => Capabilities.HasFlag(PresentationCapabilities.TotalPages) && TotalSlides > 0;
+        public bool CanNavigateNext => Capabilities.HasFlag(PresentationCapabilities.Next);
+        public bool CanNavigatePrevious => Capabilities.HasFlag(PresentationCapabilities.Previous);
+        public bool CanGoTo => Capabilities.HasFlag(PresentationCapabilities.GoTo);
+        public bool CanStartShow => Capabilities.HasFlag(PresentationCapabilities.StartShow);
+        public bool CanEndShow => Capabilities.HasFlag(PresentationCapabilities.EndShow);
         public string CurrentSlideText => CurrentSlide > 0 ? CurrentSlide.ToString() : "?";
-        public string TotalSlidesText => TotalSlides > 0 ? $"/ {TotalSlides}" : "/ ?";
+        public string TotalSlidesText => TotalSlides > 0 ? $"/ {TotalSlides}" : string.Empty;
         public IList<PresentationPreviewItem> PreviewItems { get => _previewItems; private set => SetProperty(ref _previewItems, value); }
         public IAsyncRelayCommand PreviousCommand { get; }
         public IAsyncRelayCommand NextCommand { get; }
@@ -73,7 +80,8 @@ namespace Ink_Canvas.ViewModels
         public IAsyncRelayCommand EndSlideShowCommand { get; }
         public IAsyncRelayCommand ReloadCommand { get; }
         internal IPresentationLinkSource Source => _source;
-        public bool HasSource => _source != null;
+        private IPresentationLinkSource CommandSource => _source is FirstConnectedPresentationLinkSource sources ? sources.ActiveSource : _source;
+        public bool HasSource => _source is FirstConnectedPresentationLinkSource sources ? sources.HasSources : _source != null;
         public int Generation => _generation;
         public bool IsCurrentOperation => !_operationGeneration.Value.HasValue || _operationGeneration.Value == _generation;
         public Task WhenIdle { get { lock (_gate) return _tail; } }
@@ -99,30 +107,37 @@ namespace Ink_Canvas.ViewModels
             _source = source;
             _skipAnimationsWhenNavigating = source?.SkipAnimationsWhenNavigating == true;
             ResetPreviewCache();
-            Apply(source?.State ?? new PresentationLinkState(false, false, 0, 0));
+            Apply(source?.State ?? new PresentationLinkState(false, false, 0, 0), source?.Capabilities ?? PresentationCapabilities.None);
             if (source == null) { SourceChanged?.Invoke(); return; }
             // Capture subscription identity too: an event already in flight can outlive unsubscription.
-            Action<PresentationLinkState> changed = state => Enqueue(() => { Apply(state); return Task.CompletedTask; }, generation);
-            Action<PresentationLinkState> opened = state => Enqueue(async () =>
+            void ApplyQueued(PresentationLinkState state, Func<Task> after = null)
             {
-                Apply(state);
+                // The active source can change before the dispatcher processes this state.
+                var capabilities = source.Capabilities;
+                Enqueue(() =>
+                {
+                    Apply(state, capabilities);
+                    return after?.Invoke() ?? Task.CompletedTask;
+                }, generation);
+            }
+
+            Action<PresentationLinkState> changed = state => ApplyQueued(state);
+            Action<PresentationLinkState> opened = state => ApplyQueued(state, async () =>
+            {
                 await Invoke(PresentationOpened, state);
                 if (IsCurrentSession(state)) _ = NotifyPresentationOpenedAsync(state);
-            }, generation);
+            });
             Action<PresentationLinkState> closed = state => Enqueue(() => Invoke(PresentationClosed, state), generation);
-            Action<PresentationLinkState> began = state => Enqueue(async () =>
+            Action<PresentationLinkState> began = state => ApplyQueued(state, async () =>
             {
-                Apply(state);
                 await Invoke(SlideShowStarted, state);
                 await NavigateOnSlideShowBeginAsync(state);
-            }, generation);
-            Action<PresentationLinkState> slide = state => Enqueue(() => { Apply(state); return Invoke(SlideChanged, state); }, generation);
-            Action<PresentationLinkState> ended = state => Enqueue(() =>
-            {
-                Apply(new PresentationLinkState(state.IsConnected, false, state.CurrentSlide, state.TotalSlides,
-                    state.Presentation, state.PresentationSessionId, state.SlideShowSessionId));
-                return Invoke(SlideShowEnded, state);
-            }, generation);
+            });
+            Action<PresentationLinkState> slide = state => ApplyQueued(state, () => Invoke(SlideChanged, state));
+            Action<PresentationLinkState> ended = state => ApplyQueued(
+                new PresentationLinkState(state.IsConnected, false, state.CurrentSlide, state.TotalSlides,
+                    state.Presentation, state.PresentationSessionId, state.SlideShowSessionId),
+                () => Invoke(SlideShowEnded, state));
             Action<bool> connection = value => Enqueue(() => Invoke(ConnectionChanged, value), generation);
             Action<bool> showState = value => Enqueue(() => Invoke(SlideShowStateChanged, value), generation);
             source.StateChanged += changed;
@@ -171,15 +186,17 @@ namespace Ink_Canvas.ViewModels
             }));
         }
 
-        private void Apply(PresentationLinkState state)
+        private void Apply(PresentationLinkState state, PresentationCapabilities capabilities)
         {
             if (_state.PresentationSessionId != state.PresentationSessionId || _state.TotalSlides != state.TotalSlides
                 || (_state.IsInSlideShow && !state.IsInSlideShow) || !state.IsConnected)
                 ResetPreviewCache();
             _state = state;
+            _capabilities = state.IsConnected ? capabilities : PresentationCapabilities.None;
             foreach (string property in new[] { nameof(State), nameof(CurrentSlide), nameof(TotalSlides), nameof(IsConnected),
                 nameof(IsInSlideShow), nameof(Presentation), nameof(Capabilities), nameof(CurrentSlideText), nameof(TotalSlidesText),
-                nameof(HasSource) })
+                nameof(HasSource), nameof(HasCurrentPage), nameof(HasTotalPages), nameof(CanNavigateNext), nameof(CanNavigatePrevious),
+                nameof(CanGoTo), nameof(CanStartShow), nameof(CanEndShow) })
                 OnPropertyChanged(property);
             NotifyNavigationVisibility();
             PreviousCommand.NotifyCanExecuteChanged(); NextCommand.NotifyCanExecuteChanged();

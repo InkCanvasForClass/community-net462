@@ -108,6 +108,19 @@ namespace Ink_Canvas.Properties
 
         public static string PPTAgentArchitectureHint => ResourceManager.GetString(nameof(PPTAgentArchitectureHint), _resourceCulture);
 
+        public static string PPTCustomArchitecture => ResourceManager.GetString(nameof(PPTCustomArchitecture), _resourceCulture);
+
+        public static string PPTCustomArchitectureHint => ResourceManager.GetString(nameof(PPTCustomArchitectureHint), _resourceCulture);
+
+        public static string LinkageSource => ResourceManager.GetString(nameof(LinkageSource), _resourceCulture);
+        public static string LinkageSourceHint => ResourceManager.GetString(nameof(LinkageSourceHint), _resourceCulture);
+        public static string CustomLinkageEndpoint => ResourceManager.GetString(nameof(CustomLinkageEndpoint), _resourceCulture);
+        public static string CustomLinkageStatus => ResourceManager.GetString(nameof(CustomLinkageStatus), _resourceCulture);
+        public static string CustomLinkageWaiting => ResourceManager.GetString(nameof(CustomLinkageWaiting), _resourceCulture);
+        public static string CustomLinkageConnected => ResourceManager.GetString(nameof(CustomLinkageConnected), _resourceCulture);
+        public static string CustomLinkageStandby => ResourceManager.GetString(nameof(CustomLinkageStandby), _resourceCulture);
+        public static string CustomLinkageDisabled => ResourceManager.GetString(nameof(CustomLinkageDisabled), _resourceCulture);
+
         public static string PPTAgentNotConnected => ResourceManager.GetString(nameof(PPTAgentNotConnected), _resourceCulture);
 
         public static string PPTAgentInstallHint => ResourceManager.GetString(nameof(PPTAgentInstallHint), _resourceCulture);
@@ -135,6 +148,8 @@ namespace Ink_Canvas.Properties
         public static string ShowFlipButtons => ResourceManager.GetString(nameof(ShowFlipButtons), _resourceCulture);
 
         public static string ShowPageNumber => ResourceManager.GetString(nameof(ShowPageNumber), _resourceCulture);
+
+        public static string GoToSlide => ResourceManager.GetString(nameof(GoToSlide), _resourceCulture);
 
         public static string ShowQuickPanelInShow => ResourceManager.GetString(nameof(ShowQuickPanelInShow), _resourceCulture);
 

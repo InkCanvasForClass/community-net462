@@ -25,7 +25,12 @@ namespace Ink_Canvas.ViewModels
         public bool PageNavigationEnabled
         {
             get => _pageNavigationEnabled;
-            set { if (SetProperty(ref _pageNavigationEnabled, value)) ShowNavigationCommand.NotifyCanExecuteChanged(); }
+            set
+            {
+                if (!SetProperty(ref _pageNavigationEnabled, value)) return;
+                ShowNavigationCommand.NotifyCanExecuteChanged();
+                NotifyNavigationVisibility();
+            }
         }
         public bool EnhancedPreviewEnabled
         {
@@ -53,7 +58,10 @@ namespace Ink_Canvas.ViewModels
             set { if (SetProperty(ref _navigationSuppressed, value)) NotifyNavigationVisibility(); }
         }
         public bool AreNavigationControlsVisible => ShowNavigationButtons && !AutoFoldInSlideShow && !NavigationSuppressed
-            && IsConnected && IsInSlideShow && TotalSlides > 0;
+            && IsConnected && IsInSlideShow
+            && (CanNavigatePrevious || CanNavigateNext || HasCurrentPage || HasTotalPages || CanOpenPageNavigation);
+        private bool CanOpenPageNavigation => PageNavigationEnabled && IsConnected && IsInSlideShow
+            && (Capabilities.HasFlag(PresentationCapabilities.SlideNavigation) || (CanGoTo && _host != null));
         public bool IsLeftBottomNavigationVisible => IsNavigationPositionVisible(0);
         public bool IsRightBottomNavigationVisible => IsNavigationPositionVisible(1);
         public bool IsLeftSideNavigationVisible => IsNavigationPositionVisible(2) && !IsLeftBottomPreviewExpanded;
@@ -102,7 +110,7 @@ namespace Ink_Canvas.ViewModels
 
         public async Task PreloadPreviewAsync()
         {
-            if (!EnhancedPreviewEnabled || !IsConnected) return;
+            if (!EnhancedPreviewEnabled || !IsConnected || !Capabilities.HasFlag(PresentationCapabilities.Thumbnails)) return;
             try
             {
                 var token = PreviewToken();
@@ -137,12 +145,14 @@ namespace Ink_Canvas.ViewModels
             {
                 if (_previewTask != null && !_previewTask.IsCanceled && !_previewTask.IsFaulted
                     && (!_previewTask.IsCompleted || _previewTask.Result.Count > 0)) return _previewTask;
-                var source = _source;
+                var source = CommandSource;
+                var presentationId = _previewPresentationId;
                 _previewTask = Task.Run<IList<PresentationPreviewItem>>(() =>
                 {
                     var result = new List<PresentationPreviewItem>();
                     token.ThrowIfCancellationRequested();
-                    var thumbnails = source?.Capabilities.HasFlag(PresentationCapabilities.Thumbnails) == true
+                    var thumbnails = source?.State.PresentationSessionId == presentationId
+                        && source.Capabilities.HasFlag(PresentationCapabilities.Thumbnails)
                         ? source.ExportSlideThumbnails(480, 270) : null;
                     if (thumbnails == null) return result;
                     foreach (var thumbnail in thumbnails)
@@ -171,11 +181,20 @@ namespace Ink_Canvas.ViewModels
 
         private async Task ShowNavigationAsync(int position)
         {
-            if (!PageNavigationEnabled || !IsConnected || !IsInSlideShow) return;
-            var state = _source.State;
+            if (!CanOpenPageNavigation) return;
+            var state = State;
             int generation = Generation;
+            if (!IsCurrentSession(state, generation, true)) return;
             try
             {
+                if (!Capabilities.HasFlag(PresentationCapabilities.SlideNavigation))
+                {
+                    int? page = await _host.RequestSlideNumberAsync(state.CurrentSlide, state.TotalSlides);
+                    if (page.HasValue && IsCurrentSession(state, generation, true))
+                        await NavigateToSlideAsync(page.Value);
+                    return;
+                }
+
                 _host?.PrepareSlideNavigation();
                 int? target = ResolvePreviewPosition(position);
                 bool activate = false;

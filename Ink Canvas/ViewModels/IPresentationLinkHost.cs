@@ -10,6 +10,7 @@ namespace Ink_Canvas.ViewModels
         void NavigationCompleted(bool succeeded, bool skipAnimations);
         Task BeforeEndSlideShowAsync();
         void PrepareSlideNavigation();
+        Task<int?> RequestSlideNumberAsync(int currentSlide, int totalSlides);
         Task SlideNavigationCompletedAsync(bool activate);
         Task<int> ReadPlaybackPositionAsync(PresentationMetadata presentation);
         Task<bool> ConfirmAsync(string content);

@@ -388,6 +388,12 @@
     <value>Linkage</value>
   </data>
   <data name="Nav_Linkage_Tooltip" xml:space="preserve">
-    <value>PPT linkage settings</value>
+    <value>Presentation integration settings</value>
+  </data>
+  <data name="Nav_OtherLinkageSources" xml:space="preserve">
+    <value>Other integration sources</value>
+  </data>
+  <data name="Nav_OtherLinkageSources_Tooltip" xml:space="preserve">
+    <value>Select an integration source and view connection details for external apps</value>
   </data>
 </root>

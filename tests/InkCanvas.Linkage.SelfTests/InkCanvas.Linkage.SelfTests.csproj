@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net462</TargetFramework>
+    <LangVersion>10</LangVersion>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../InkCanvas.Linkage.Core/InkCanvas.Linkage.Core.csproj" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <Compile Include="../../Ink Canvas/Helpers/CustomLinkage/*.cs" />
+    <Compile Include="../../Ink Canvas/Helpers/HashHelper.cs" />
+    <Compile Include="../../Ink Canvas/Helpers/PPTInkManager.cs" />
+  </ItemGroup>
+</Project>

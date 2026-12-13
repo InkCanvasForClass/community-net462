@@ -25,7 +25,10 @@ namespace InkCanvasLinkage.Core.Sources
                 : mode == PresentationLinkMode.Agent ? new PPTAgentLinkManager(options)
                 : new ComPPTLinkManager(_dispatcher, options));
             Capabilities = PresentationCapabilities.SlideNavigation | PresentationCapabilities.Thumbnails
-                | PresentationCapabilities.HiddenSlides | PresentationCapabilities.AutoPlayTimings | PresentationCapabilities.SmartRegions;
+                | PresentationCapabilities.HiddenSlides | PresentationCapabilities.AutoPlayTimings | PresentationCapabilities.SmartRegions
+                | PresentationCapabilities.CurrentPage | PresentationCapabilities.TotalPages | PresentationCapabilities.Next
+                | PresentationCapabilities.Previous | PresentationCapabilities.GoTo | PresentationCapabilities.StartShow
+                | PresentationCapabilities.EndShow;
             if (_backend is ComPPTLinkManager com)
             {
                 Capabilities |= PresentationCapabilities.EnhancedMonitoring;
