@@ -1,8 +1,10 @@
 using Ink_Canvas.Windows.SettingsViews.Helpers;
+using iNKORE.UI.WPF.Modern.Controls;
 using System;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
@@ -17,10 +19,11 @@ namespace Ink_Canvas.Helpers
         private readonly bool _useWindowChromeRendering;
         private readonly bool _dwmEnabled;
         private readonly bool _isWindows8OrGreater;
+        private readonly bool _glassEnabled;
         private IntPtr _hwnd;
         private bool _transparentHitThrough;
 
-        public bool IsUsingWindowChromeRendering => _useWindowChromeRendering && _dwmEnabled && _isWindows8OrGreater;
+        public bool IsUsingWindowChromeRendering => _useWindowChromeRendering && _dwmEnabled && _isWindows8OrGreater && _glassEnabled;
 
         public PerformanceTransparentWin()
         {
@@ -31,6 +34,8 @@ namespace Ink_Canvas.Helpers
             _dwmEnabled = DwmCompositionHelper.IsCompositionEnabled();
             // DWM/WindowChrome 分层渲染路径依赖 Win8+ 的 DWM 行为；Win7 上保留旧的透明回退以避免兼容问题。
             _isWindows8OrGreater = Environment.OSVersion.Version >= new Version(6, 2);
+            // GlassFrameThickness 需要 glass 可用，否则窗口会渲染成不透明黑底。
+            _glassEnabled = SystemParameters.IsGlassEnabled;
 
             if (IsUsingWindowChromeRendering)
             {
@@ -44,7 +49,7 @@ namespace Ink_Canvas.Helpers
 
             LogHelper.WriteLogToFile(
                 $"窗口渲染路径: {(IsUsingWindowChromeRendering ? "WindowChrome(DWM, GPU合成)" : "AllowsTransparency(软件合成回退)")}, " +
-                $"设置启用={_useWindowChromeRendering}, DWM组合={_dwmEnabled}, Win8+={_isWindows8OrGreater}, " +
+                $"设置启用={_useWindowChromeRendering}, DWM组合={_dwmEnabled}, Win8+={_isWindows8OrGreater}, 玻璃可用={_glassEnabled}, " +
                 $"RenderTier={RenderCapability.Tier >> 16}",
                 LogHelper.LogType.Event);
         }
@@ -62,9 +67,11 @@ namespace Ink_Canvas.Helpers
             var root = new FrameworkElementFactory(typeof(Border));
             root.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(BackgroundProperty));
 
+            var decorator = new FrameworkElementFactory(typeof(AdornerDecorator));
             var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
             presenter.SetValue(UIElement.ClipToBoundsProperty, true);
-            root.AppendChild(presenter);
+            decorator.AppendChild(presenter);
+            root.AppendChild(decorator);
 
             Template = new ControlTemplate
             {
@@ -97,7 +104,8 @@ namespace Ink_Canvas.Helpers
                 Marshal.StructureToPtr(styleStruct, lParam, false);
                 handled = true;
             }
-            else if (msg == (int)WindowMessage.NcHitTest && _transparentHitThrough)
+            else if (msg == (int)WindowMessage.NcHitTest && _transparentHitThrough
+                     && ContentDialog.GetOpenDialog(this) == null)
             {
                 var point = PointFromScreen(GetPointFromLParam(lParam));
                 if (!ShouldHandleWindowChromeHitTest(point))

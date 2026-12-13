@@ -7,15 +7,14 @@ namespace Ink_Canvas.Helpers
     {
         private const string LibraryName = "dwmapi.dll";
 
-        [DllImport(LibraryName, ExactSpelling = true, PreserveSig = false)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool DwmIsCompositionEnabledCore();
+        [DllImport(LibraryName, ExactSpelling = true)]
+        private static extern int DwmIsCompositionEnabled(out bool pfEnabled);
 
         public static bool IsCompositionEnabled()
         {
             try
             {
-                return DwmIsCompositionEnabledCore();
+                return DwmIsCompositionEnabled(out var enabled) == 0 && enabled;
             }
             catch (DllNotFoundException)
             {
