@@ -183,7 +183,7 @@ namespace Ink_Canvas
 
             try
             {
-                var position = ViewboxFloatingBar.TransformToAncestor(this).Transform(new Point(0, 0));
+                var position = PointFromScreen(ViewboxFloatingBar.PointToScreen(new Point(0, 0)));
                 double notificationWidth = DynamicNotification.ActualWidth > 0 ? DynamicNotification.ActualWidth : DynamicNotification.Width;
                 double notificationHeight = DynamicNotification.ActualHeight > 0 ? DynamicNotification.ActualHeight : 72;
                 double floatingBarWidth = ViewboxFloatingBar.ActualWidth;

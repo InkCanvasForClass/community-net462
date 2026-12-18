@@ -1200,7 +1200,9 @@ namespace Ink_Canvas.Controls.Toolbar.FloatingToolbar
                 btn.Loaded += (s, e) =>
                 {
                     var window = Window.GetWindow(btn);
-                    if (window is MainWindow mw)
+                    var mw = window as MainWindow
+                             ?? (window as Ink_Canvas.Windows.ChromeWindowBase)?.OwnerWindow;
+                    if (mw != null)
                     {
                         mw.GetPopupManager()?.RegisterPopup(popup);
                     }
@@ -1216,7 +1218,9 @@ namespace Ink_Canvas.Controls.Toolbar.FloatingToolbar
                     {
                         // 关闭主窗口中其他已打开的 Popup
                         var window = Window.GetWindow(btn);
-                        if (window is MainWindow mw)
+                        var mw = window as MainWindow
+                                 ?? (window as Ink_Canvas.Windows.ChromeWindowBase)?.OwnerWindow;
+                        if (mw != null)
                         {
                             mw.CloseAllPopups();
                         }

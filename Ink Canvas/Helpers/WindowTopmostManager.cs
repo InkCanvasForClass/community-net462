@@ -20,6 +20,7 @@ namespace Ink_Canvas.Helpers
         private static readonly Stopwatch ZOrderRefreshTimer = Stopwatch.StartNew();
 
         private static readonly List<ManagedWindow> ManagedWindows = new List<ManagedWindow>();
+        private static readonly HashSet<Window> ExcludedWindows = new HashSet<Window>();
         private static readonly object SyncRoot = new object();
         private static DispatcherTimer _maintenanceTimer;
         private static Window _mainWindow;
@@ -74,6 +75,7 @@ namespace Ink_Canvas.Helpers
                     }
 
                     ManagedWindows.Clear();
+                    ExcludedWindows.Clear();
                     _mainWindow = null;
                 }
             });
@@ -184,6 +186,23 @@ namespace Ink_Canvas.Helpers
             });
         }
 
+        /// <summary>
+        /// 将随主窗口自身维护层级的附属窗口排除在统一置顶管理之外。
+        /// </summary>
+        public static void ExcludeWindow(Window window)
+        {
+            if (window == null) return;
+
+            RunOnDispatcher(() =>
+            {
+                lock (SyncRoot)
+                {
+                    ExcludedWindows.Add(window);
+                    UnregisterWindowCore(window);
+                }
+            });
+        }
+
         private static void MaintenanceTimer_Tick(object sender, EventArgs e)
         {
             try
@@ -289,13 +308,14 @@ namespace Ink_Canvas.Helpers
 
             foreach (Window window in Application.Current.Windows)
             {
+                if (ExcludedWindows.Contains(window)) continue;
                 RegisterWindowCore(window, window == _mainWindow || window == Application.Current.MainWindow);
             }
         }
 
         private static void RegisterWindowCore(Window window, bool isMainWindow)
         {
-            if (window == null) return;
+            if (window == null || ExcludedWindows.Contains(window)) return;
 
             var helper = new WindowInteropHelper(window);
             var handle = helper.Handle;
@@ -421,7 +441,7 @@ namespace Ink_Canvas.Helpers
                 {
                     if (!NativeWindowHelper.IsWindowReady(hWnd)) return true;
 
-                    var isManaged = ManagedWindows.Any(w => w.Handle == hWnd);
+                    var isManaged = ManagedWindows.Any(w => w.Handle == hWnd) || IsExcludedHandle(hWnd);
                     if (!isManaged)
                     {
                         popupHandles.Add(hWnd);
@@ -439,6 +459,17 @@ namespace Ink_Canvas.Helpers
             {
                 LogHelper.WriteLogToFile($"提升 Popup Z 序失败: {ex.Message}", LogHelper.LogType.Error);
             }
+        }
+
+        private static bool IsExcludedHandle(IntPtr hwnd)
+        {
+            foreach (var window in ExcludedWindows)
+            {
+                if (window == null) continue;
+                if (PresentationSource.FromVisual(window) is HwndSource source && source.Handle == hwnd)
+                    return true;
+            }
+            return false;
         }
 
         private static void ReleaseManagedChildTopmostCore()

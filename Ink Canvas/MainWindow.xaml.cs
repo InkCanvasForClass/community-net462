@@ -1355,9 +1355,11 @@ namespace Ink_Canvas
                 if (ViewboxFloatingBar == null || ViewboxFloatingBar.Visibility != Visibility.Visible)
                     return false;
 
-                var floatingBarBounds = ViewboxFloatingBar.TransformToAncestor(this).TransformBounds(
-                    new Rect(0, 0, ViewboxFloatingBar.ActualWidth, ViewboxFloatingBar.ActualHeight));
-                return floatingBarBounds.Contains(point);
+                var topLeft = ViewboxFloatingBar.PointToScreen(new Point(0, 0));
+                var bottomRight = ViewboxFloatingBar.PointToScreen(
+                    new Point(ViewboxFloatingBar.ActualWidth, ViewboxFloatingBar.ActualHeight));
+                var screenPoint = PointToScreen(point);
+                return new Rect(topLeft, bottomRight).Contains(screenPoint);
             }
             catch (Exception ex)
             {
@@ -1475,6 +1477,8 @@ namespace Ink_Canvas
         private void Window_Loaded(object sender, RoutedEventArgs e)
         {
             loadPenCanvas();
+            // 独立 chrome 分层窗口需在插件注入与设置加载前就绪并完成元素迁移。
+            InitializeChromeWindows();
             // 工具栏插件化按钮先注入到容器，确保 LoadSettings 内部对 Cursor_Icon / Pen_Icon 等的访问非空。
             // Settings.Toolbar 此时尚为默认值（全部可见），与旧 XAML 行为一致。
             InitializeToolbarPlugins();
@@ -1944,6 +1948,13 @@ namespace Ink_Canvas
         {
             SystemEvents.DisplaySettingsChanged -= SystemEventsOnDisplaySettingsChanged;
 
+            // Release global hooks and owned chrome windows before heavy cleanup so input is never blocked by shutdown work.
+            CleanupInputHooksForClose();
+            UninstallKeyboardHook();
+            StopTopmostMaintenance();
+            DisposeChromeWindows();
+            WindowTopmostManager.Shutdown();
+
             try
             {
                 PPTTimeCapsule?.Dispose();
@@ -1998,14 +2009,6 @@ namespace Ink_Canvas
                 _windowOverviewModel.Dispose();
                 _windowOverviewModel = null;
             }
-
-            // 停止置顶维护定时器
-            StopTopmostMaintenance();
-
-            UninstallKeyboardHook();
-
-            // 清理统一窗口置顶管理器
-            WindowTopmostManager.Shutdown();
 
             LogHelper.WriteLogToFile("Ink Canvas closed", LogHelper.LogType.Event);
 
@@ -3457,7 +3460,7 @@ namespace Ink_Canvas
         {
             try
             {
-                var quickDrawButton = FindName("QuickDrawFloatingButton") as Controls.QuickDrawFloatingButtonControl;
+                var quickDrawButton = QuickDrawFloatingButton;
                 if (quickDrawButton == null) return;
 
                 // 检查设置是否启用快抽功能

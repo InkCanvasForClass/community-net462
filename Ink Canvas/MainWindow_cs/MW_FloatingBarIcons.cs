@@ -4438,6 +4438,7 @@ namespace Ink_Canvas
         {
             var w = new Windows.SettingsViews.SettingsWindow { Owner = owner };
             w.Closed += (s, args) => _settingsWindow = null;
+            (owner as MainWindow)?.ObserveSettingsWindow(w);
             return w;
         }
 
@@ -4473,6 +4474,7 @@ namespace Ink_Canvas
                 w.SetPrewarmMode(true);
                 _settingsWindow = w;
                 w.Closed += (s, args) => _settingsWindow = null;
+                (owner as MainWindow)?.ObserveSettingsWindow(w);
 
                 EventHandler onRendered = null;
                 onRendered = (s, e) =>

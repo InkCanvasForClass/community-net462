@@ -214,28 +214,18 @@ namespace Ink_Canvas
 
         #endregion
 
+        protected override bool UseCursorAwareHitThrough => true;
+
         protected override bool ShouldHandleWindowChromeHitTest(Point windowPoint)
         {
-            return ContainsPoint(ViewboxFloatingBar, windowPoint)
-                   || ContainsPoint(LeftSidePanel, windowPoint)
-                   || ContainsPoint(RightSidePanel, windowPoint)
-                   || ContainsPoint(LeftUnFoldButtonQuickPanel, windowPoint)
-                   || ContainsPoint(RightUnFoldButtonQuickPanel, windowPoint)
-                   || ContainsPoint(LeftBottomPanelForPPTNavigation, windowPoint)
-                   || ContainsPoint(RightBottomPanelForPPTNavigation, windowPoint)
-                   || ContainsPoint(LeftSidePanelForPPTNavigation, windowPoint)
-                   || ContainsPoint(RightSidePanelForPPTNavigation, windowPoint)
-                   || ContainsPoint(ViewboxBlackboardLeftSide, windowPoint)
+            return ContainsPoint(ViewboxBlackboardLeftSide, windowPoint)
                    || ContainsPoint(BlackboardCenterSide, windowPoint)
                    || ContainsPoint(ViewboxBlackboardRightSide, windowPoint)
                    || ContainsPoint(BorderStrokeSelectionControl, windowPoint)
                    || ContainsPoint(BorderImageSelectionControl, windowPoint)
                    || ContainsPoint(BorderPdfPageSidebar, windowPoint)
                    || ContainsPoint(ImageSelectionOverlay, windowPoint)
-                   || ContainsPoint(QuickDrawFloatingButton, windowPoint)
                    || ContainsPoint(BorderInkReplayToolBox, windowPoint)
-                   || ContainsPoint(PPTTimeCapsuleContainer, windowPoint)
-                   || ContainsPoint(PPTQuickPanelContainer, windowPoint)
                    || ContainsPoint(VideoPresenterSidebar, windowPoint);
         }
 
