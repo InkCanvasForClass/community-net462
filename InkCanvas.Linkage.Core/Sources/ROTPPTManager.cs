@@ -49,6 +49,7 @@ namespace InkCanvasLinkage.Core.Sources
         private int _recoveryVersion;
         private readonly LogHelper LogHelper;
         private readonly PPTROTConnectionHelper _rotConnectionHelper;
+        private readonly PresentationLinkOptions _options;
         private bool _shouldStop = false;
         private readonly object _monitoringLock = new object();
         private Timer _wpsProcessCheckTimer;
@@ -78,6 +79,7 @@ namespace InkCanvasLinkage.Core.Sources
         public ROTPPTManager(StaDispatcher dispatcher, PresentationLinkOptions options)
         {
             _dispatcher = dispatcher;
+            _options = options;
             LogHelper = new LogHelper(options.Log);
             _rotConnectionHelper = new PPTROTConnectionHelper(LogHelper);
         }
@@ -2058,7 +2060,7 @@ namespace InkCanvasLinkage.Core.Sources
         #region WPS Process Management
         private void RecordWpsProcessForManagement()
         {
-            if (!IsSupportWPS || PPTApplication == null) return;
+            if (!IsSupportWPS || !_options.EnableWppProcessKill || PPTApplication == null) return;
 
             try
             {
@@ -2114,7 +2116,7 @@ namespace InkCanvasLinkage.Core.Sources
 
         private void StartWpsProcessCheckTimer()
         {
-            if (!IsSupportWPS) return;
+            if (!IsSupportWPS || !_options.EnableWppProcessKill) return;
 
             if (_wpsProcessCheckTimer != null)
             {
@@ -2136,7 +2138,7 @@ namespace InkCanvasLinkage.Core.Sources
                 return;
             }
             if (_disposed || _shouldStop || _wpsProcessCheckTimer?.Enabled != true) return;
-            if (!IsSupportWPS)
+            if (!IsSupportWPS || !_options.EnableWppProcessKill)
             {
                 StopWpsProcessCheckTimer();
                 return;
@@ -2307,6 +2309,11 @@ namespace InkCanvasLinkage.Core.Sources
         {
             try
             {
+                if (!_options.EnableWppProcessKill)
+                {
+                    StopWpsProcessCheckTimer();
+                    return;
+                }
                 if (_wpsProcess == null || _wpsProcess.HasExited)
                 {
                     StopWpsProcessCheckTimer();

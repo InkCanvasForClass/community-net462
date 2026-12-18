@@ -149,6 +149,7 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
             if (!_isLoaded) return;
             SettingsManager.Settings.PowerPointSettings.EnableWppProcessKill = CardEnableWppProcessKill.IsOn;
             SettingsManager.SaveSettingsToFile();
+            SettingsActionHub.OnPresentationLinkSourcesChanged();
         }
 
         #endregion

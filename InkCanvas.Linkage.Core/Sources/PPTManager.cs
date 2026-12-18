@@ -1625,7 +1625,7 @@ namespace InkCanvasLinkage.Core.Sources
         #region WPS Process Management
         private void RecordWpsProcessForManagement()
         {
-            if (!IsSupportWPS || PPTApplication == null) return;
+            if (!IsSupportWPS || !_options.EnableWppProcessKill || PPTApplication == null) return;
 
             try
             {
@@ -1683,7 +1683,7 @@ namespace InkCanvasLinkage.Core.Sources
 
         private void StartWpsProcessCheckTimer()
         {
-            if (!IsSupportWPS) return;
+            if (!IsSupportWPS || !_options.EnableWppProcessKill) return;
 
             _isWpsMonitoringEnabled = true;
             _wpsProcessCheckCount = 0;
@@ -1691,7 +1691,7 @@ namespace InkCanvasLinkage.Core.Sources
 
         private void CheckWpsProcess()
         {
-            if (!IsSupportWPS)
+            if (!IsSupportWPS || !_options.EnableWppProcessKill)
             {
                 StopWpsProcessCheckTimer();
                 return;
@@ -1868,6 +1868,11 @@ namespace InkCanvasLinkage.Core.Sources
         {
             try
             {
+                if (!_options.EnableWppProcessKill)
+                {
+                    StopWpsProcessCheckTimer();
+                    return;
+                }
                 if (_wpsProcess == null || _wpsProcess.HasExited)
                 {
                     LogHelper.WriteLogToFile("WPS进程已经结束，无需查杀", LogHelper.LogType.Trace);

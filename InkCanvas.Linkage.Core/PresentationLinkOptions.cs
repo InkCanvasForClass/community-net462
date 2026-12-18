@@ -9,6 +9,7 @@ namespace InkCanvasLinkage.Core
     {
         public bool SupportWps { get; set; }
         public bool SkipAnimations { get; set; }
+        public bool EnableWppProcessKill { get; set; } = true;
         public bool DebugProbeEnabled { get; set; }
         public Action<string, PresentationLogLevel> Log { get; set; }
     }

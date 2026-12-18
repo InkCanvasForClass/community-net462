@@ -173,6 +173,7 @@ namespace Ink_Canvas
         private IPresentationLinkSource _powerPointLinkSource;
         private CustomPresentationLinkSource _customLinkSource;
         private PPTLinkMode _powerPointLinkMode;
+        private bool _powerPointLinkKillWpp;
         private Guid _inkPresentationSessionId;
         private bool _pptInkShowActive;
         private StrokeCollection _unlocatedPPTStrokes;
@@ -323,7 +324,8 @@ namespace Ink_Canvas
             }
 
             if (!settings.PowerPointSupport) _powerPointLinkSource = null;
-            else if (_powerPointLinkSource == null || _powerPointLinkMode != settings.PPTLinkMode)
+            else if (_powerPointLinkSource == null || _powerPointLinkMode != settings.PPTLinkMode
+                || _powerPointLinkKillWpp != settings.EnableWppProcessKill)
             {
                 try
                 {
@@ -334,10 +336,12 @@ namespace Ink_Canvas
                         {
                             SupportWps = settings.IsSupportWPS,
                             SkipAnimations = settings.SkipAnimationsWhenGoNext,
+                            EnableWppProcessKill = settings.EnableWppProcessKill,
                             DebugProbeEnabled = Settings.Advanced.IsPPTComDebugProbeEnabled,
                             Log = LogPresentationLink
                         });
                     _powerPointLinkMode = settings.PPTLinkMode;
+                    _powerPointLinkKillWpp = settings.EnableWppProcessKill;
                 }
                 catch (Exception ex) { LogPresentationLink(ex.ToString(), PresentationLogLevel.Error); }
             }
