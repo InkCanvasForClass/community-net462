@@ -43,7 +43,13 @@ namespace Ink_Canvas
         /// <summary>
         /// 是否为点橡皮擦模式
         /// </summary>
-        private bool IsEraseByPoint => inkCanvas.EditingMode == InkCanvasEditingMode.EraseByPoint;
+        private bool IsEraseHistoryBatchingActive =>
+            ShouldBatchStrokeEraseHistory(inkCanvas.EditingMode, isPalmEraserActive);
+
+        // Palm erasing temporarily switches InkCanvas to None to suppress its built-in eraser.
+        // It must nevertheless use the same grouped undo history as point/area erasing.
+        internal static bool ShouldBatchStrokeEraseHistory(InkCanvasEditingMode editingMode, bool palmEraserActive) =>
+            palmEraserActive || editingMode == InkCanvasEditingMode.EraseByPoint;
 
         /// <summary>
         /// 替换的笔画集合
@@ -101,6 +107,12 @@ namespace Ink_Canvas
         /// <param name="item">时间机器历史记录项</param>
         internal void ApplyHistoryToCanvas(TimeMachineHistory item, InkCanvas applyCanvas = null, bool? includeElements = null)
         {
+            if (item.GroupedHistories != null)
+            {
+                foreach (var entry in item.GroupedHistories)
+                    ApplyHistoryToCanvas(entry, applyCanvas, includeElements);
+                return;
+            }
             _currentCommitType = CommitReason.CodeInput;
             try
             {
@@ -437,6 +449,7 @@ namespace Ink_Canvas
         /// </remarks>
         private void TimeMachine_OnUndoStateChanged(bool status)
         {
+            if (IsExternalAnnotationActive) return;
             IsUndoEnabled = status;
         }
 
@@ -449,6 +462,7 @@ namespace Ink_Canvas
         /// </remarks>
         private void TimeMachine_OnRedoStateChanged(bool status)
         {
+            if (IsExternalAnnotationActive) return;
             IsRedoEnabled = status;
         }
 
@@ -563,7 +577,8 @@ namespace Ink_Canvas
             if (_suppressClearHistoryCommit && _currentCommitType == CommitReason.ClearingCanvas)
                 return;
 
-            if ((e.Added.Count != 0 || e.Removed.Count != 0) && IsEraseByPoint)
+            bool batchEraseHistory = IsEraseHistoryBatchingActive;
+            if ((e.Added.Count != 0 || e.Removed.Count != 0) && batchEraseHistory)
             {
                 if (AddedStroke == null) AddedStroke = new StrokeCollection();
                 if (ReplacedStroke == null) ReplacedStroke = new StrokeCollection();
@@ -591,7 +606,7 @@ namespace Ink_Canvas
                 {
                     ReplacedStroke = e.Removed;
                 }
-                else if (!IsEraseByPoint || _currentCommitType == CommitReason.ClearingCanvas)
+                else if (!batchEraseHistory || _currentCommitType == CommitReason.ClearingCanvas)
                 {
                     timeMachine.CommitStrokeEraseHistory(e.Removed);
                 }

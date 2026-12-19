@@ -22,7 +22,8 @@ namespace Ink_Canvas
         public RandWindow(Settings settings)
         {
             InitializeComponent();
-            AnimationsHelper.ShowWithSlideFromBottomAndFade(this, 0.25);
+            // 非分层区域窗口没有逐像素 alpha，不再做会露出矩形底色的整窗渐隐开场。
+            RoundedWindowChrome.Apply(this, 8);
             BorderBtnHelp.Visibility = settings.RandSettings.DisplayRandWindowNamesInputBtn == false ? Visibility.Collapsed : Visibility.Visible;
             RandMaxPeopleOneTime = settings.RandSettings.RandWindowOnceMaxStudents;
             RandDoneAutoCloseWaitTime = (int)settings.RandSettings.RandWindowOnceCloseLatency * 1000;
@@ -91,6 +92,7 @@ namespace Ink_Canvas
         public RandWindow(Settings settings, bool IsAutoClose)
         {
             InitializeComponent();
+            RoundedWindowChrome.Apply(this, 8);
             isAutoClose = IsAutoClose;
             PeopleControlPane.Opacity = 0.4;
             PeopleControlPane.IsHitTestVisible = false;

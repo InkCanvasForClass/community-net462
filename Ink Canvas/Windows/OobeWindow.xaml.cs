@@ -16,7 +16,7 @@ namespace Ink_Canvas.Windows
     /// 首次启动体验(OOBE)窗口。使用 HandyControls 的导航与步骤条,
     /// 引导用户依次完成欢迎页、8 个配置步骤与完成摘要页。
     /// </summary>
-    public partial class OobeWindow : HandyControl.Controls.Window
+    public partial class OobeWindow : HandyChromeWindow
     {
         private readonly Settings _settings;
 
@@ -28,6 +28,13 @@ namespace Ink_Canvas.Windows
 
         private int _currentStep = WelcomeIndex;
         private bool _suppressNavSelection;
+
+        // 当前已应用的背景选项：亚克力（自动）/亚克力 10/11 在部分系统上是同一底层效果，
+        // 名称变化时不需要重新应用，否则窗口会闪一下。
+        private string _appliedBackdropName;
+        private bool _backdropActive;
+        private bool _backdropUsesLegacyAccent;
+        private WindowState _lastWindowState = WindowState.Normal;
 
         private FrameworkElement[] _stepPanels;
         private SettingsNavItem[] _navItems;
@@ -46,9 +53,9 @@ namespace Ink_Canvas.Windows
             // 记录 XAML 中的设计最小尺寸，实际生效值会按屏幕工作区收敛
             _designMinWidth = MinWidth;
             _designMinHeight = MinHeight;
-            OobeWindowChrome.Apply(this);
             Resources.MergedDictionaries.Add(
-                Ink_Canvas.Windows.SettingsViews.Handy.SettingsSurfaceResources.Create(isDark));
+                Ink_Canvas.Windows.SettingsViews.Handy.SettingsSurfaceResources.Create(isDark, false));
+            OobeWindowChrome.Apply(this);
 
             Opacity = 0;
 
@@ -104,7 +111,6 @@ namespace Ink_Canvas.Windows
             {
                 if (_settings.Canvas != null)
                 {
-                    CardShowCursor.IsOn = _settings.Canvas.IsShowCursor;
                     CardDisablePressure.IsOn = _settings.Canvas.DisablePressure;
                     CardHideStrokeWhenSelecting.IsOn = _settings.Canvas.HideStrokeWhenSelecting;
                     CardEnablePalmEraser.IsOn = _settings.Canvas.EnablePalmEraser;
@@ -142,7 +148,7 @@ namespace Ink_Canvas.Windows
                     CardEnableSplashScreen.IsOn = _settings.Appearance.EnableSplashScreen;
                     CardEnableTrayIcon.IsOn = _settings.Appearance.EnableTrayIcon;
                     CardShowQuickPanel.IsOn = _settings.Appearance.IsShowQuickPanel;
-                    CardEnableHotkeysInMouseMode.IsOn = _settings.Appearance.EnableHotkeysInMouseMode;
+                    CardEnableHotkeysInMouseMode.IsOn = _settings.Appearance.EnableGlobalHotkeys;
                 }
             }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
@@ -217,7 +223,6 @@ namespace Ink_Canvas.Windows
             {
                 if (_settings.Canvas != null)
                 {
-                    _settings.Canvas.IsShowCursor = CardShowCursor.IsOn;
                     _settings.Canvas.DisablePressure = CardDisablePressure.IsOn;
                     _settings.Canvas.HideStrokeWhenSelecting = CardHideStrokeWhenSelecting.IsOn;
                     _settings.Canvas.EnablePalmEraser = CardEnablePalmEraser.IsOn;
@@ -255,7 +260,7 @@ namespace Ink_Canvas.Windows
                     _settings.Appearance.EnableSplashScreen = CardEnableSplashScreen.IsOn;
                     _settings.Appearance.EnableTrayIcon = CardEnableTrayIcon.IsOn;
                     _settings.Appearance.IsShowQuickPanel = CardShowQuickPanel.IsOn;
-                    _settings.Appearance.EnableHotkeysInMouseMode = CardEnableHotkeysInMouseMode.IsOn;
+                    _settings.Appearance.EnableGlobalHotkeys = CardEnableHotkeysInMouseMode.IsOn;
                 }
             }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
@@ -327,7 +332,60 @@ namespace Ink_Canvas.Windows
         private void ComboBoxWindowBackdrop_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (ComboBoxWindowBackdrop == null) return;
-            OobeWindowChrome.ApplyBackdrop(this, GetSelectedComboBoxTag(ComboBoxWindowBackdrop, "None"));
+
+            var backdropName = GetSelectedComboBoxTag(ComboBoxWindowBackdrop, "None");
+            var isDark = OobeWindowChrome.ResolveIsDark();
+            // 亚克力（自动）与亚克力 11（Win11）/ 亚克力 10（Win10）底层是同一个 DWM 效果，
+            // 只是选项名不同，直接同步名称即可，不必重新走一遍应用流程。
+            if (!string.IsNullOrEmpty(_appliedBackdropName) &&
+                string.Equals(
+                    WindowBackdropHelper.GetEffectiveBackdropKey(_appliedBackdropName, isDark),
+                    WindowBackdropHelper.GetEffectiveBackdropKey(backdropName, isDark),
+                    StringComparison.Ordinal))
+            {
+                _appliedBackdropName = backdropName;
+                return;
+            }
+
+            var result = OobeWindowChrome.ApplyBackdrop(this, backdropName);
+            _backdropActive = result.Applied;
+            _backdropUsesLegacyAccent = result.UsesLegacyAccent;
+            _appliedBackdropName = backdropName;
+            // 按当前 Windows 版本把系统不支持的效果置灰，并同步选中项的提示。
+            Ink_Canvas.Helpers.WindowBackdropHelper.ApplyBackdropSupportStates(ComboBoxWindowBackdrop);
+        }
+
+        private void ComboBoxTheme_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            // 初始化时 InitializeFromSettings 会设置 SelectedIndex，此时窗口尚未加载，
+            // 统一交给构造函数应用，避免半成品窗口重复换肤。
+            if (!IsLoaded || ComboBoxTheme == null || _settings?.Appearance == null) return;
+
+            int themeIndex = ComboBoxTheme.SelectedIndex;
+            if (themeIndex < 0) themeIndex = 2;
+            _settings.Appearance.Theme = themeIndex;
+
+            var isDark = OobeWindowChrome.ResolveIsDark();
+            OobeWindowChrome.ApplyApplicationTheme();
+            try
+            {
+                HandyControl.Themes.ThemeManager.SetRequestedTheme(
+                    this,
+                    isDark ? HandyControl.Themes.ElementTheme.Dark : HandyControl.Themes.ElementTheme.Light);
+            }
+            catch
+            {
+                // 主题服务尚未就绪时忽略。
+            }
+
+            // 窗口背景是上次按旧主题算好的静态快照，换肤后必须重新应用，
+            // 否则深色模式下仍保留浅色底板（窗口看起来依然是白色）。
+            // ApplyBackdrop 内部会按“是否生效”同步表面画刷（无背景时回退不透明色）。
+            var backdropName = GetSelectedComboBoxTag(ComboBoxWindowBackdrop, "None");
+            var result = OobeWindowChrome.ApplyBackdrop(this, backdropName);
+            _backdropActive = result.Applied;
+            _backdropUsesLegacyAccent = result.UsesLegacyAccent;
+            _appliedBackdropName = backdropName;
         }
 
         #endregion
@@ -474,25 +532,15 @@ namespace Ink_Canvas.Windows
 
         #region 高DPI/多屏自适应窗口控制
 
-        private HwndSource _hwndSource;
-
         // XAML 中声明的设计最小尺寸；工作区更小时允许窗口继续缩小，避免窗口被撑出屏幕
         private double _designMinWidth;
         private double _designMinHeight;
-
-        // 最大化前的窗口位置与尺寸，用于还原
-        private double _originalLeft;
-        private double _originalTop;
-        private double _originalWidth;
-        private double _originalHeight;
-        private bool _wasMaximized;
 
         private void GetWorkAreaSize(out double workAreaWidthDip, out double workAreaHeightDip, out double screenLeftDip, out double screenTopDip)
         {
             var windowHandle = new WindowInteropHelper(this).Handle;
             var currentScreen = Screen.FromHandle(windowHandle);
             var workingArea = currentScreen.WorkingArea;
-            var screenBounds = currentScreen.Bounds;
 
             var source = PresentationSource.FromVisual(this);
             double dpiScaleX = 1.0;
@@ -506,20 +554,26 @@ namespace Ink_Canvas.Windows
 
             workAreaWidthDip = workingArea.Width / dpiScaleX;
             workAreaHeightDip = workingArea.Height / dpiScaleY;
-            screenLeftDip = screenBounds.Left / dpiScaleX;
-            screenTopDip = screenBounds.Top / dpiScaleY;
+            screenLeftDip = workingArea.Left / dpiScaleX;
+            screenTopDip = workingArea.Top / dpiScaleY;
         }
 
         /// <summary>
-        /// 按当前屏幕工作区收敛窗口的最小/最大尺寸：最小尺寸不能大于工作区，
-        /// 否则窗口会被硬撑出屏幕，表现为底部或左右两侧显示不全。
+        /// 按当前屏幕工作区收敛窗口的最小尺寸与普通态尺寸；不要把 MaxWidth/MaxHeight
+        /// 锁死到工作区，否则会干扰 Win32 最大化/多屏行为。
         /// </summary>
         private void ApplyWorkAreaConstraints(double workAreaWidthDip, double workAreaHeightDip)
         {
             this.MinWidth = Math.Min(_designMinWidth, workAreaWidthDip);
             this.MinHeight = Math.Min(_designMinHeight, workAreaHeightDip);
-            this.MaxWidth = workAreaWidthDip;
-            this.MaxHeight = workAreaHeightDip;
+            this.MaxWidth = double.PositiveInfinity;
+            this.MaxHeight = double.PositiveInfinity;
+
+            if (this.WindowState == WindowState.Normal)
+            {
+                if (this.Width > workAreaWidthDip) this.Width = workAreaWidthDip;
+                if (this.Height > workAreaHeightDip) this.Height = workAreaHeightDip;
+            }
         }
 
         private void SetMaxSizeAndCenter()
@@ -530,8 +584,11 @@ namespace Ink_Canvas.Windows
 
             ApplyWorkAreaConstraints(workAreaWidthDip, workAreaHeightDip);
 
-            this.Left = screenLeftDip + (workAreaWidthDip - this.ActualWidth) / 2;
-            this.Top = screenTopDip + (workAreaHeightDip - this.ActualHeight) / 2;
+            if (this.WindowState == WindowState.Normal)
+            {
+                this.Left = screenLeftDip + (workAreaWidthDip - this.ActualWidth) / 2;
+                this.Top = screenTopDip + (workAreaHeightDip - this.ActualHeight) / 2;
+            }
         }
 
         private void SetMaxSizeOnly()
@@ -545,65 +602,47 @@ namespace Ink_Canvas.Windows
 
         private void OobeWindow_OnStateChanged(object sender, EventArgs e)
         {
-            if (this.WindowState == WindowState.Maximized)
-            {
-                // 记住最大化前的位置与尺寸；同时放开最大尺寸限制，否则最大化后窗口无法铺满屏幕，
-                // 还原时也会因为尺寸被截断而跑出屏幕
-                _originalLeft = this.Left;
-                _originalTop = this.Top;
-                _originalWidth = this.Width;
-                _originalHeight = this.Height;
-                _wasMaximized = true;
-                this.MaxWidth = double.PositiveInfinity;
-                this.MaxHeight = double.PositiveInfinity;
-            }
-            else if (this.WindowState == WindowState.Normal && _wasMaximized)
-            {
-                this.Left = _originalLeft;
-                this.Top = _originalTop;
-                this.Width = _originalWidth;
-                this.Height = _originalHeight;
-                _wasMaximized = false;
-                SetMaxSizeOnly();
-            }
-            else if (this.WindowState == WindowState.Normal)
+            bool fromMinimized = _lastWindowState == WindowState.Minimized;
+            _lastWindowState = this.WindowState;
+
+            if (this.WindowState == WindowState.Normal)
             {
                 SetMaxSizeOnly();
             }
-        }
 
-        private void RegisterDpiChangedListener()
-        {
-            _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
-            _hwndSource?.AddHook(DpiChangedWndProc);
-        }
-
-        private void UnregisterDpiChangedListener()
-        {
-            _hwndSource?.RemoveHook(DpiChangedWndProc);
-            _hwndSource = null;
-        }
-
-        private IntPtr DpiChangedWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-        {
-            const int WM_DPICHANGED = 0x02E0;
-            if (msg == WM_DPICHANGED)
+            // 最小化/最大化后 DWM 可能丢掉 AccentPolicy 亚克力或系统背景，
+            // 状态恢复后做轻量刷新（避免重建 WindowChrome / 闪黑）。
+            if (this.WindowState != WindowState.Minimized && IsLoaded && _backdropActive)
             {
-                SetMaxSizeAndCenter();
-                handled = true;
+                var backdropName = GetSelectedComboBoxTag(ComboBoxWindowBackdrop, "None");
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (this.WindowState != WindowState.Minimized && _backdropActive)
+                    {
+                        OobeWindowChrome.ReapplyBackdropAfterStateChange(
+                            this, backdropName, _backdropActive, _backdropUsesLegacyAccent, fromMinimized);
+                    }
+                }), System.Windows.Threading.DispatcherPriority.ContextIdle);
             }
-            return IntPtr.Zero;
+        }
+
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi, newDpi);
+            SetMaxSizeOnly();
         }
 
         #endregion
 
         private void OobeWindow_OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            UnregisterDpiChangedListener();
         }
 
         private void OobeWindow_OnLoaded(object sender, RoutedEventArgs e)
         {
+            // 按当前 Windows 版本把系统不支持的效果置灰（悬停提示所需的最低版本号）。
+            Ink_Canvas.Helpers.WindowBackdropHelper.ApplyBackdropSupportStates(ComboBoxWindowBackdrop);
+
             try
             {
                 var animation = new DoubleAnimation
@@ -613,6 +652,22 @@ namespace Ink_Canvas.Windows
                     Duration = TimeSpan.FromMilliseconds(260),
                     EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
                 };
+                // 淡入期间窗口是分层窗口，Win10 亚克力不会绘制；动画结束后重新应用一次。
+                animation.Completed += (_, __) =>
+                {
+                    try
+                    {
+                        var backdropName = GetSelectedComboBoxTag(ComboBoxWindowBackdrop, "None");
+                        var result = OobeWindowChrome.ApplyBackdrop(this, backdropName);
+                        _backdropActive = result.Applied;
+                        _backdropUsesLegacyAccent = result.UsesLegacyAccent;
+                        _appliedBackdropName = backdropName;
+                    }
+                    catch
+                    {
+                        // 背景重应用失败时保持当前效果。
+                    }
+                };
                 BeginAnimation(OpacityProperty, animation);
             }
             catch
@@ -621,7 +676,6 @@ namespace Ink_Canvas.Windows
             }
 
             SetMaxSizeAndCenter();
-            RegisterDpiChangedListener();
         }
 
         private void UpdateView(int animateDirection, bool instant = false)

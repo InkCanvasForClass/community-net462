@@ -37,6 +37,7 @@ namespace Ink_Canvas.Plugins
         private readonly string _pluginPackagesDirectory;
         private readonly string _pluginConfigsDirectory;
         private readonly List<PluginInfo> _plugins = new List<PluginInfo>();
+        private PluginInfo _currentLoadingPlugin;
 
 #if NETCOREAPP
         private readonly Dictionary<string, AssemblyLoadContext> _assemblyContexts = new Dictionary<string, AssemblyLoadContext>();
@@ -51,6 +52,8 @@ namespace Ink_Canvas.Plugins
         {
             get { return _plugins.AsReadOnly(); }
         }
+
+        public string CurrentLoadingPluginId => _currentLoadingPlugin?.Id;
 
         public event EventHandler<PluginInfo> PluginLoaded;
         public event EventHandler<PluginInfo> PluginUnloaded;
@@ -444,7 +447,9 @@ namespace Ink_Canvas.Plugins
                 info.LoadStatus = PluginLoadStatus.Loaded;
                 _assemblyContexts[info.Id] = loadContext;
 
-                pluginInstance.Initialize(this);
+                _currentLoadingPlugin = info;
+                try { pluginInstance.Initialize(this); }
+                finally { _currentLoadingPlugin = null; }
                 Log(string.Format("Plugin loaded: {0} v{1} by {2}", info.Name, info.Version, info.Author));
                 OnPluginLoaded(info);
             }
@@ -495,7 +500,9 @@ namespace Ink_Canvas.Plugins
             info.LoadStatus = PluginLoadStatus.Loaded;
             _loadedAssemblies[info.Id] = assembly;
 
-            pluginInstance.Initialize(this);
+            _currentLoadingPlugin = info;
+            try { pluginInstance.Initialize(this); }
+            finally { _currentLoadingPlugin = null; }
             Log(string.Format("Plugin loaded: {0} v{1} by {2}", info.Name, info.Version, info.Author));
             OnPluginLoaded(info);
 #endif

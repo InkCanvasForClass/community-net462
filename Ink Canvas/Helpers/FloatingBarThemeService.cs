@@ -272,5 +272,6 @@ namespace Ink_Canvas.Helpers
             // 追加到末尾，优先级高于 _themeDictionary 与亮/暗主题字典
             resources.MergedDictionaries.Add(_colorfulOverlayDictionary);
         }
+
     }
 }

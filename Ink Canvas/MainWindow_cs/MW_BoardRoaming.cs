@@ -45,6 +45,7 @@ namespace Ink_Canvas
         private Transform _boardRoamingOriginalRenderTransform;
         private Matrix _boardRoamingInputInverse;
         private TranslateTransform _boardRoamingRenderTranslation;
+        private bool _boardRoamingGpuPreviewActive;
         private bool _isCommittingBoardRoaming;
         private bool _isBoardRoamingPopupDrag;
         private bool _boardRoamingInputEventsAttached;
@@ -53,10 +54,12 @@ namespace Ink_Canvas
         private double _boardRoamingBoothStartX;
         private double _boardRoamingBoothStartY;
 
-        internal void ActivateBoardRoamingMode()
+        internal void ActivateBoardRoamingMode(bool togglePopupWhenActive = true, bool hideSubPanels = true)
         {
             if (IsBoardRoamingMode)
             {
+                if (!togglePopupWhenActive) return;
+                UpdateBoardRoamingPopupPlacementTarget();
                 if (AnimationsHelper.IsPopupTargetingOpen(BoardRoamingPopup))
                 {
                     AnimationsHelper.HidePopupWithSlideAndFade(BoardRoamingPopup);
@@ -68,11 +71,27 @@ namespace Ink_Canvas
                 return;
             }
 
-            if (currentMode != 1) return;
+            if (currentMode != 0 && currentMode != 1) return;
+            // 视频展台沿用“漫游”作为默认预览拖动工具，但预览缩放/旋转仍走展台自己的手势链，
+            // 不能进入白板的选区平移/双指缩放状态机。
+            if (_isVideoPresenterSpecialMode)
+            {
+                if (!SetCurrentToolMode(InkCanvasEditingMode.None)) return;
+                UpdateCurrentToolMode("roaming");
+                UpdateBoardRoamingButtonState();
+                SetCursorBasedOnEditingMode(inkCanvas);
+                return;
+            }
+
             if (IsCurrentPageFrozen)
             {
                 TryBlockFrozenPageMutation();
                 return;
+            }
+
+            if (currentMode == 0 && !IsExternalAnnotationActive)
+            {
+                ActivateDesktopAnnotationSurfaceForRoaming();
             }
 
             HideEdgeExpandHint();
@@ -88,9 +107,38 @@ namespace Ink_Canvas
 
             UpdateCurrentToolMode("roaming");
             _boardRoamingViewportWorldPosition = new Point();
-            HideSubPanels("roaming");
+            if (hideSubPanels)
+                HideSubPanels("roaming");
+            else
+                SetFloatingBarHighlightPosition("roaming");
             UpdateBoardRoamingButtonState();
             SetCursorBasedOnEditingMode(inkCanvas);
+        }
+
+        /// <summary>
+        /// 桌面批注态从鼠标进入漫游时，先把透明批注画布恢复为可命中状态。
+        /// 否则窗口虽然不再穿透，触摸/鼠标仍会被已经隐藏的 InkCanvas 过滤掉。
+        /// </summary>
+        private void ActivateDesktopAnnotationSurfaceForRoaming()
+        {
+            if (GridTransparencyFakeBackground != null)
+            {
+                GridTransparencyFakeBackground.Opacity = 1;
+                GridTransparencyFakeBackground.Background =
+                    new SolidColorBrush(StringToColor("#01FFFFFF"));
+            }
+
+            SetTransparentNotHitThrough();
+            if (inkCanvas != null)
+            {
+                inkCanvas.IsHitTestVisible = true;
+                inkCanvas.Visibility = Visibility.Visible;
+            }
+
+            if (GridBackgroundCoverHolder != null)
+                GridBackgroundCoverHolder.Visibility = Visibility.Visible;
+            if (GridInkCanvasSelectionCover != null)
+                GridInkCanvasSelectionCover.Visibility = Visibility.Collapsed;
         }
 
         private void ResetBoardRoamingInput()
@@ -112,22 +160,73 @@ namespace Ink_Canvas
             inkCanvas.ReleaseStylusCapture();
         }
 
+        private bool IsRoamingToolSelected
+            => (currentMode == 0 || currentMode == 1)
+               && string.Equals(_currentToolMode, "roaming", StringComparison.Ordinal);
+
         private bool IsBoardRoamingMode
-            => currentMode == 1 && string.Equals(_currentToolMode, "roaming", StringComparison.Ordinal);
+            => !_isVideoPresenterSpecialMode && IsRoamingToolSelected;
 
         private void UpdateBoardRoamingButtonState()
         {
-            if (FindView("board.roaming") is not BoardToolbarButton roamingButton) return;
-
             var foreground = Application.Current.TryFindResource("FloatingBarForegroundBrush") as Brush
                 ?? Brushes.White;
             var accent = Application.Current.TryFindResource("FloatingBarAccentBrush") as Brush
                 ?? new SolidColorBrush(Color.FromRgb(37, 99, 235));
-            var isSelected = IsBoardRoamingMode;
+            var isSelected = IsRoamingToolSelected;
 
-            roamingButton.Background = isSelected ? accent : Brushes.Transparent;
-            roamingButton.IconGeometryDrawing.Brush = isSelected ? Brushes.White : foreground;
-            roamingButton.Foreground = isSelected ? Brushes.White : foreground;
+            void ClearBoardToolHighlight(string id)
+            {
+                if (FindView(id) is not BoardToolbarButton button) return;
+                button.Background = Brushes.Transparent;
+                button.IconGeometryDrawing.Brush = foreground;
+                button.IconBrush = foreground;
+                button.Foreground = foreground;
+            }
+
+            // 视频展台切到漫游时不会调用 HideSubPanels("roaming")，必须在这里清掉
+            // 上一个工具遗留的蓝底，保证板工具栏始终只有一个工具高光。
+            if (isSelected)
+            {
+                ClearBoardToolHighlight("board.pen");
+                ClearBoardToolHighlight("board.highlighter");
+                ClearBoardToolHighlight("board.laserPen");
+                ClearBoardToolHighlight("board.select");
+                ClearBoardToolHighlight("board.eraser");
+                ClearBoardToolHighlight("board.strokeEraser");
+                ClearBoardToolHighlight("board.shape");
+            }
+
+            if (FindView("board.roaming") is BoardToolbarButton roamingButton)
+            {
+                roamingButton.Background = isSelected ? accent : Brushes.Transparent;
+                roamingButton.IconBrush = isSelected ? Brushes.White : foreground;
+                roamingButton.IconGeometryDrawing.Brush = isSelected ? Brushes.White : foreground;
+                roamingButton.Foreground = isSelected ? Brushes.White : foreground;
+            }
+        }
+
+        /// <summary>
+        /// The roaming popup is shared by the floating toolbar and the board toolbar.
+        /// Refresh its PlacementTarget from the toolbar that is currently active so the
+        /// unified placement callback always receives the real trigger button.
+        /// </summary>
+        private void UpdateBoardRoamingPopupPlacementTarget()
+        {
+            if (BoardRoamingPopup == null) return;
+
+            bool boardToolbarActive = currentMode == 1 || _isVideoPresenterSpecialMode;
+            FrameworkElement primary = boardToolbarActive
+                ? FindView("board.roaming") as FrameworkElement
+                : Roaming_Icon;
+            FrameworkElement fallback = boardToolbarActive
+                ? Roaming_Icon
+                : FindView("board.roaming") as FrameworkElement;
+
+            FrameworkElement target = primary?.IsVisible == true ? primary : fallback;
+            if (target == null) target = primary ?? fallback;
+            if (target != null)
+                BoardRoamingPopup.PlacementTarget = target;
         }
 
         private void BeginBoardRoaming(Point point)
@@ -143,8 +242,16 @@ namespace Ink_Canvas
             _isBoardRoamingPointerDown = true;
             _boardRoamingLastPoint = point;
             _boardRoamingPendingTranslation = new Vector();
-            if (PluginCanvasViewportTransformChanged == null)
+            if (PluginCanvasViewportTransformChanged == null && IsGpuInkActive)
             {
+                _boardRoamingStrokeHistory = null;
+                _boardRoamingOriginalRenderTransform = null;
+                _boardRoamingRenderTranslation = null;
+                _boardRoamingGpuPreviewActive = true;
+            }
+            else if (PluginCanvasViewportTransformChanged == null)
+            {
+                _boardRoamingGpuPreviewActive = false;
                 _boardRoamingStrokeHistory = null;
                 _boardRoamingOriginalRenderTransform = inkCanvas.RenderTransform;
                 _boardRoamingRenderTranslation = new TranslateTransform();
@@ -156,6 +263,7 @@ namespace Ink_Canvas
             else
             {
                 // 插件视口需要每个增量同步，保留实时内容变换，避免重复移动插件子元素。
+                _boardRoamingGpuPreviewActive = false;
                 _boardRoamingOriginalRenderTransform = null;
                 _boardRoamingRenderTranslation = null;
                 _boardRoamingStrokeHistory = new Dictionary<Stroke, StylusPointCollection>();
@@ -216,6 +324,8 @@ namespace Ink_Canvas
             }
             finally
             {
+                _gpuInkHost?.ClearPreviewTransform(flushIfNeeded: true);
+                _boardRoamingGpuPreviewActive = false;
                 if (_boardRoamingRenderTranslation != null)
                     inkCanvas.SetCurrentValue(UIElement.RenderTransformProperty,
                         _boardRoamingOriginalRenderTransform ?? Transform.Identity);
@@ -533,21 +643,24 @@ namespace Ink_Canvas
             var trans = currentMidpoint - previousMidpoint;
             m.Translate(trans.X, trans.Y);
 
-            TransformBoardRoamingContent(m, trans, scale);
+            TransformBoardRoamingContent(m, trans, scale, previousMidpoint);
         }
 
         /// <summary>
         /// 对板书内容应用任意矩阵（平移/等比缩放/旋转），同步图片、圆圈标注、插件视口、
         /// 视口世界坐标与视频展台预览。平移分量单独传给展台（展台不支持缩放旋转）。
         /// </summary>
-        private void TransformBoardRoamingContent(Matrix matrix, Vector translationDelta, double scale)
+        private void TransformBoardRoamingContent(Matrix matrix, Vector translationDelta, double scale, Point? boothScaleAnchor = null)
         {
             var previousCommitType = _currentCommitType;
             var previousHistoryCommit = _isCommittingBoardRoaming;
             _currentCommitType = CommitReason.CodeInput;
             _isCommittingBoardRoaming = true;
+            _gpuInkHost?.BeginBatchUpdate();
             try
             {
+                double angleDeg = Math.Atan2(matrix.M12, matrix.M11) * (180.0 / Math.PI);
+                bool rotateTip = Math.Abs(angleDeg) > 1e-4;
                 foreach (var stroke in inkCanvas.Strokes)
                 {
                     stroke.Transform(matrix, false);
@@ -555,8 +668,15 @@ namespace Ink_Canvas
                     {
                         try
                         {
-                            stroke.DrawingAttributes.Width *= scale;
-                            stroke.DrawingAttributes.Height *= scale;
+                            ScaleStrokeDrawingAttributes(stroke, scale, scale);
+                        }
+                        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+                    }
+                    if (rotateTip)
+                    {
+                        try
+                        {
+                            RotateStrokeTipIfNeeded(stroke, angleDeg);
                         }
                         catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
                     }
@@ -579,8 +699,35 @@ namespace Ink_Canvas
 
                 if (_isVideoPresenterSpecialMode)
                 {
-                    _boothPreviewTranslateX += translationDelta.X;
-                    _boothPreviewTranslateY += translationDelta.Y;
+                    // 漫游双指缩放：画面/照片预览也要跟随板书一起缩放。
+                    // 之前这里只同步平移（“展台不支持缩放”的旧假设），所以漫游里
+                    // 墨迹能缩放、实时画面和相册照片不动。
+                    if (boothScaleAnchor.HasValue && Math.Abs(scale - 1.0) > 0.0001)
+                    {
+                        var anchor = boothScaleAnchor.Value;
+                        try
+                        {
+                            if (inkCanvas != null && VideoPresenterSpecialModeContainer != null)
+                                anchor = inkCanvas.TranslatePoint(anchor, VideoPresenterSpecialModeContainer);
+                        }
+                        catch { }
+
+                        double newScale = Math.Max(0.1, Math.Min(10.0, _boothPreviewScale * scale));
+                        double ratio = newScale / Math.Max(0.0001, _boothPreviewScale);
+                        _boothPreviewTranslateX = anchor.X
+                            - (anchor.X - _boothPreviewTranslateX) * ratio
+                            + translationDelta.X;
+                        _boothPreviewTranslateY = anchor.Y
+                            - (anchor.Y - _boothPreviewTranslateY) * ratio
+                            + translationDelta.Y;
+                        _boothPreviewScale = newScale;
+                    }
+                    else
+                    {
+                        _boothPreviewTranslateX += translationDelta.X;
+                        _boothPreviewTranslateY += translationDelta.Y;
+                    }
+
                     ApplyBoothPreviewTransform();
                     ResetRotationBaseline();
                 }
@@ -598,6 +745,7 @@ namespace Ink_Canvas
             }
             finally
             {
+                _gpuInkHost?.EndBatchUpdate();
                 _isCommittingBoardRoaming = previousHistoryCommit;
                 _currentCommitType = previousCommitType;
                 _boardRoamingPreviewDirty = true;
@@ -617,17 +765,22 @@ namespace Ink_Canvas
                 var previousCommitType = _currentCommitType;
                 _currentCommitType = CommitReason.CodeInput;
                 _isCommittingBoardRoaming = true;
+                _gpuInkHost?.BeginBatchUpdate();
                 try
                 {
                     var matrix = Matrix.Identity;
                     matrix.Translate(delta.X, delta.Y);
                     foreach (var stroke in strokes)
                         stroke.Transform(matrix, false);
-                    foreach (UIElement child in inkCanvas.Children)
+                    _gpuInkHost?.ClearPreviewTransform();
+                    if (!_boardRoamingGpuPreviewActive)
                     {
-                        var transform = child.RenderTransform?.Value ?? Matrix.Identity;
-                        transform.Translate(delta.X, delta.Y);
-                        child.SetCurrentValue(UIElement.RenderTransformProperty, new MatrixTransform(transform));
+                        foreach (UIElement child in inkCanvas.Children)
+                        {
+                            var transform = child.RenderTransform?.Value ?? Matrix.Identity;
+                            transform.Translate(delta.X, delta.Y);
+                            child.SetCurrentValue(UIElement.RenderTransformProperty, new MatrixTransform(transform));
+                        }
                     }
                     if (circles != null)
                         foreach (var circle in circles)
@@ -636,6 +789,7 @@ namespace Ink_Canvas
                 }
                 finally
                 {
+                    _gpuInkHost?.EndBatchUpdate(flushImmediately: true);
                     _isCommittingBoardRoaming = false;
                     _currentCommitType = previousCommitType;
                 }
@@ -682,6 +836,7 @@ namespace Ink_Canvas
         {
             if (BoardRoamingPopup == null || BoardRoamingPopupContent == null) return;
 
+            UpdateBoardRoamingPopupPlacementTarget();
             AttachBoardRoamingPopupEvents();
             // 这里是「先硬关再打开」而不是「收起动画」：下面要按内容真实尺寸刷新布局，
             // 带着未归位的 RenderTransform 量出来的尺寸是错的（详见 PopupOverflowRoom）。
@@ -976,6 +1131,10 @@ namespace Ink_Canvas
 
             try
             {
+                BitmapSource gpuStrokesBitmap = IsGpuInkActive
+                    ? _gpuInkHost.RenderPreviewBitmap(previewWidth, previewHeight, scale, translationX, translationY)
+                    : null;
+
                 var drawingVisual = new DrawingVisual();
                 using (var context = drawingVisual.RenderOpen())
                 {
@@ -1000,9 +1159,16 @@ namespace Ink_Canvas
                         context.DrawRectangle(brush, null, bounds);
                         context.Pop();
                     }
-                    // 直接绘制内容，不读取实时 InkCanvas 的空/正在重排的视觉边界。
-                    inkCanvas.Strokes.Draw(context);
+                    if (gpuStrokesBitmap == null)
+                    {
+                        // 直接绘制内容，不读取实时 InkCanvas 的空/正在重排的视觉边界。
+                        inkCanvas.Strokes.Draw(context);
+                    }
                     context.Pop();
+                    if (gpuStrokesBitmap != null)
+                    {
+                        context.DrawImage(gpuStrokesBitmap, new Rect(0, 0, previewWidth, previewHeight));
+                    }
                     context.Pop();
                 }
                 var bitmap = new RenderTargetBitmap((int)Math.Ceiling(previewWidth), (int)Math.Ceiling(previewHeight),
@@ -1058,6 +1224,32 @@ namespace Ink_Canvas
         {
             if (!_isBoardRoamingPointerDown || !MathExtensions.IsFinite(deltaX) || !MathExtensions.IsFinite(deltaY)) return;
 
+            if (_boardRoamingGpuPreviewActive)
+            {
+                var gpuTranslation = _boardRoamingPendingTranslation + new Vector(deltaX, deltaY);
+                if (!Ink_Canvas.Helpers.MathExtensions.IsFinite(gpuTranslation.X) || !Ink_Canvas.Helpers.MathExtensions.IsFinite(gpuTranslation.Y)) return;
+                _boardRoamingPendingTranslation = gpuTranslation;
+                _gpuInkHost?.SetPreviewTransform(new Matrix(1, 0, 0, 1, gpuTranslation.X, gpuTranslation.Y));
+                if (inkCanvas != null && inkCanvas.Children.Count > 0)
+                {
+                    foreach (UIElement child in inkCanvas.Children)
+                    {
+                        var transform = child.RenderTransform?.Value ?? Matrix.Identity;
+                        transform.Translate(deltaX, deltaY);
+                        child.SetCurrentValue(UIElement.RenderTransformProperty, new MatrixTransform(transform));
+                    }
+                }
+                _boardRoamingViewportWorldPosition = new Point(-gpuTranslation.X, -gpuTranslation.Y);
+                if (_isVideoPresenterSpecialMode)
+                {
+                    _boothPreviewTranslateX = _boardRoamingBoothStartX + gpuTranslation.X;
+                    _boothPreviewTranslateY = _boardRoamingBoothStartY + gpuTranslation.Y;
+                    ApplyBoothPreviewTransform();
+                }
+                RefreshBoardRoamingPopup(false);
+                return;
+            }
+
             if (_boardRoamingRenderTranslation == null)
             {
                 var matrix = Matrix.Identity;
@@ -1072,6 +1264,7 @@ namespace Ink_Canvas
             _boardRoamingPendingTranslation = translation;
             _boardRoamingRenderTranslation.X = translation.X;
             _boardRoamingRenderTranslation.Y = translation.Y;
+            _gpuInkHost?.SetPreviewTransform(new Matrix(1, 0, 0, 1, translation.X, translation.Y));
             _boardRoamingViewportWorldPosition = new Point(-translation.X, -translation.Y);
             if (_isVideoPresenterSpecialMode)
             {

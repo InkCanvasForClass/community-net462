@@ -116,19 +116,9 @@ namespace Ink_Canvas
         #endregion
 
         #region PPT State Management
-        /// <summary>
-        /// 幻灯片放映结束事件重入保护标志，防止重复处理放映结束事件。
-        /// </summary>
-        private bool isEnteredSlideShowEndEvent;
-
         // 进入 PPT 放映前的浮动栏形态：退出放映时按"跟随进入前形态"恢复用
         private bool _floatingBarFoldedBeforePPT;
         private bool _hasFloatingBarStateBeforePPT;
-
-        // 放映开始事件执行期间的场景提示：这期间 IsInPPTPresentationMode 还没置位
-        // （要等 UpdateSlideShowStatus 排进 UI 队列执行），按桌面档计算会被陈旧的
-        // pointDesktop 拖拽坐标覆盖，所以整段开始事件都按放映档落位。
-        private bool _pptSlideShowBeginning;
 
         // 长按翻页相关字段
         /// <summary>
@@ -199,27 +189,37 @@ namespace Ink_Canvas
         {
             FinishSlideDecode();
             // Agent 已携带的页表只保留引用，到需要解析页序时才建立索引。
+            PptSlideMap fallbackMap = null;
             if (_lastFlipWithSlideIds != null)
             {
-                RememberShowMap(PptSlideMap.FromAgent(_lastFlipWithSlideIds));
+                fallbackMap = PptSlideMap.FromAgent(_lastFlipWithSlideIds);
                 _lastFlipWithSlideIds = null;
+                if (fallbackMap.Complete) return RememberShowMap(fallbackMap);
             }
             if (state == null && _pptManager is PPTAgentLinkManager agent) state = agent.CurrentState;
-            if (state != null) return RememberShowMap(PptSlideMap.FromAgent(state));
+            if (state != null)
+            {
+                fallbackMap = PptSlideMap.FromAgent(state);
+                if (fallbackMap.Complete) return RememberShowMap(fallbackMap);
+            }
             try
             {
                 if (presentation == null) presentation = (window ?? GetSingleShowWindow())?.Presentation;
                 var slides = presentation?.Slides;
-                if (slides == null) return RememberShowMap(new PptSlideMap(null));
-                var ids = new int[slides.Count];
-                for (int i = 0; i < ids.Length; i++)
+                if (slides != null)
                 {
-                    try { ids[i] = slides[i + 1].SlideID; }
-                    catch (COMException) { } // 单页取不到 ID 时仅该页按位置写出。
+                    var ids = new int[slides.Count];
+                    for (int i = 0; i < ids.Length; i++)
+                    {
+                        try { ids[i] = slides[i + 1].SlideID; }
+                        catch (COMException) { } // 单页取不到 ID 时仅该页按位置写出。
+                    }
+                    var comMap = new PptSlideMap(ids);
+                    if (comMap.Complete || fallbackMap == null) return RememberShowMap(comMap);
                 }
-                return RememberShowMap(new PptSlideMap(ids));
             }
-            catch (COMException) { return RememberShowMap(new PptSlideMap(null)); }
+            catch (COMException) { }
+            return RememberShowMap(fallbackMap ?? new PptSlideMap(null));
         }
 
         // 最近一次完整表之后才观察到的新 ID，在下一次完整查询前不能判为已删。
@@ -461,14 +461,32 @@ namespace Ink_Canvas
         private const int PPTEnhancedPreviewPreloadDelayMs = 100;
 
         /// <summary>
-        /// 用于在PowerPoint连接断开后延迟退出PPT模式的定时器。
+        /// 点页码临时交出鼠标之前的批注状态：
+        /// true 表示切换前处于批注（非鼠标）状态，PowerPoint 缩略图关闭后需要恢复批注。
         /// </summary>
-        private DispatcherTimer _exitPPTModeAfterDisconnectTimer;
+        private bool IsCommentMode { get; set; }
 
         /// <summary>
-        /// 断开连接后退出PPT模式的延迟时间（毫秒），即连接断开后多长时间才退出PPT模式。
+        /// PowerPoint 自带缩略图导航（SlideShowWindow.SlideNavigation）当前是否展开。
+        /// 打开缩略图导航后先置 true，再由轮询写入实际读取结果；轮询据此判断导航何时关闭。
         /// </summary>
-        private const int ExitPPTModeAfterDisconnectDelayMs = 1200;
+        private bool IsSlideNavigationOpen { get; set; }
+
+        /// <summary>
+        /// 缩略图导航状态轮询定时器：点页码打开原生导航后启动，
+        /// 发现导航关闭后自动恢复批注。Tick 在 UI（STA）线程执行，可直接调 COM。
+        /// </summary>
+        private DispatcherTimer _pptNavStateTimer;
+
+        /// <summary>
+        /// 连续读到“导航已关闭”的次数，用于过滤 PowerPoint 应用状态的瞬间抖动。
+        /// </summary>
+        private int _pptNavStateMissCount;
+
+        /// <summary>
+        /// 轮询间隔（毫秒）。用户选页通常在数秒内完成，250ms 兼顾手感与 COM 开销。
+        /// </summary>
+        private const int PPTNavStatePollIntervalMs = 250;
 
         /// <summary>
         /// 仅PPT模式下周期性探测放映界面（COM 失效时依赖 Win32），间隔不宜过小以免多余开销。
@@ -641,8 +659,6 @@ namespace Ink_Canvas
         {
             try
             {
-                _exitPPTModeAfterDisconnectTimer?.Stop();
-                _exitPPTModeAfterDisconnectTimer = null;
                 ResetPPTEnhancedPreviewCache();
             }
             catch (Exception ex)
@@ -1235,40 +1251,40 @@ namespace Ink_Canvas
         /// 处理 PowerPoint 连接状态的变更：更新界面连接/放映状态，并在断开时启动一个短延迟以安全退出 PPT 模式。
         /// </summary>
         /// <param name="isConnected">指示当前是否已与 PowerPoint 建立连接；`true` 表示已连接，`false` 表示已断开。</param>
-        private void OnPPTConnectionChanged(bool isConnected)
+        private async void OnPPTConnectionChanged(bool isConnected)
         {
             try
             {
-                Application.Current.Dispatcher.InvokeAsync(() =>
+                if (!isConnected && IsExternalPresentationActive)
                 {
-                    _pptUIManager?.UpdateConnectionStatus(isConnected);
+                    LogHelper.WriteLogToFile(
+                        "[PPT] 外部演示源激活期间忽略 PowerPoint 连接断开，避免结束错误的放映会话。",
+                        LogHelper.LogType.Info);
+                    return;
+                }
 
-                    if (isConnected)
-                    {
-                        _exitPPTModeAfterDisconnectTimer?.Stop();
-                        _exitPPTModeAfterDisconnectTimer = null;
-                        SchedulePPTEnhancedPreviewPreload();
-                        LogHelper.WriteLogToFile("[PPT] 连接已建立", LogHelper.LogType.Info);
-                    }
-                    else
-                    {
-                        LogHelper.WriteLogToFile("[PPT] 连接已断开，已安排模式清理", LogHelper.LogType.Info);
-                        _singlePPTInkManager?.ClearAllStrokes();
-                        CollapseAllPPTNavBarPreviews();
-                        ResetPPTEnhancedPreviewCache();
-                        _exitPPTModeAfterDisconnectTimer?.Stop();
-                        _exitPPTModeAfterDisconnectTimer = null;
-                        _pptUIManager?.UpdateSlideShowStatus(false);
-                        _pptUIManager?.UpdateSidebarExitButtons(false);
+                if (isConnected)
+                {
+                    _pptUIManager?.UpdateConnectionStatus(true);
+                    SchedulePPTEnhancedPreviewPreload();
+                    LogHelper.WriteLogToFile("[PPT] 连接已建立", LogHelper.LogType.Info);
+                    return;
+                }
 
-                        // 隐藏浮动栏退出PPT按钮
-                        HideFloatingBarExitPPTBtn();
-                        ResetPPTStateVariables();
-                        _ = HandleManualSlideShowEnd();
+                LogHelper.WriteLogToFile("[PPT] 连接已断开，开始统一结束放映会话", LogHelper.LogType.Info);
+                StopPPTNavStatePolling();
+                CollapseAllPPTNavBarPreviews();
+                ResetPPTEnhancedPreviewCache();
+                await RequestPowerPointPresentationEndAsync(
+                    null,
+                    PptPresentationEndReason.ConnectionLost);
 
-                        CheckMainWindowVisibility();
-                    }
-                });
+                _singlePPTInkManager?.ClearAllStrokes();
+                _pptUIManager?.UpdateConnectionStatus(false);
+                _pptUIManager?.UpdateSidebarExitButtons(false);
+                HideFloatingBarExitPPTBtn();
+                ResetPPTStateVariables();
+                CheckMainWindowVisibility();
             }
             catch (Exception ex)
             {
@@ -1290,47 +1306,52 @@ namespace Ink_Canvas
             var agentState = payload as PPTState;
             try
             {
-                int openedIn = _showGeneration;
-                Application.Current.Dispatcher.InvokeAsync(() =>
+                if (IsExternalPresentationActive)
                 {
-                    if (openedIn != _showGeneration) return;
-                    // 在初始化墨迹管理器之前，先清理画布上的所有墨迹
-                    ResetPPTEnhancedPreviewCache();
+                    LogHelper.WriteLogToFile(
+                        "[PPT] 外部演示源激活期间忽略 PowerPoint 文稿打开事件。",
+                        LogHelper.LogType.Info);
+                    return;
+                }
 
-                    ClearStrokes(true);
+                int openedIn = _showGeneration;
+                if (openedIn != _showGeneration) return;
+                // 在初始化墨迹管理器之前，先清理画布上的所有墨迹
+                ResetPPTEnhancedPreviewCache();
 
-                    // 清理备份历史记录，防止旧演示文稿的墨迹影响新演示文稿
-                    if (TimeMachineHistories != null && TimeMachineHistories.Length > 0)
-                    {
-                        TimeMachineHistories[0] = null;
-                    }
+                ClearStrokes(true);
 
-                    if (pres != null)
-                    {
-                        _singlePPTInkManager?.InitializePresentation(pres);
-                    }
+                // 清理备份历史记录，防止旧演示文稿的墨迹影响新演示文稿
+                if (TimeMachineHistories != null && TimeMachineHistories.Length > 0)
+                {
+                    TimeMachineHistories[0] = null;
+                }
 
-                    // 处理跳转到首页或上次播放页的逻辑
-                    HandlePresentationOpenNavigation(pres, agentState);
+                if (pres != null)
+                {
+                    _singlePPTInkManager?.InitializePresentation(pres);
+                }
 
-                    // 检查隐藏幻灯片
-                    if (Settings.PowerPointSettings.IsNotifyHiddenPage)
-                    {
-                        CheckAndNotifyHiddenSlides(pres, agentState);
-                    }
+                // 处理跳转到首页或上次播放页的逻辑
+                HandlePresentationOpenNavigation(pres, agentState);
 
-                    // 检查自动播放设置
-                    if (Settings.PowerPointSettings.IsNotifyAutoPlayPresentation)
-                    {
-                        CheckAndNotifyAutoPlaySettings(pres, agentState);
-                    }
+                // 检查隐藏幻灯片
+                if (Settings.PowerPointSettings.IsNotifyHiddenPage)
+                {
+                    CheckAndNotifyHiddenSlides(pres, agentState);
+                }
 
-                    _pptUIManager?.UpdateConnectionStatus(true);
+                // 检查自动播放设置
+                if (Settings.PowerPointSettings.IsNotifyAutoPlayPresentation)
+                {
+                    CheckAndNotifyAutoPlaySettings(pres, agentState);
+                }
 
-                    SchedulePPTEnhancedPreviewPreload();
+                _pptUIManager?.UpdateConnectionStatus(true);
 
-                    LogHelper.WriteLogToFile($"[PPT] 演示文稿已打开，已清理墨迹: {pres?.Name ?? agentState?.PresentationName ?? _pptManager?.GetPresentationName()}", LogHelper.LogType.Info);
-                });
+                SchedulePPTEnhancedPreviewPreload();
+
+                LogHelper.WriteLogToFile($"[PPT] 演示文稿已打开，已清理墨迹: {pres?.Name ?? agentState?.PresentationName ?? _pptManager?.GetPresentationName()}", LogHelper.LogType.Info);
             }
             catch (Exception ex)
             {
@@ -1394,26 +1415,28 @@ namespace Ink_Canvas
             catch (COMException) { return false; }
         }
 
-        private void OnPPTPresentationClose(object payload)
+        private async void OnPPTPresentationClose(object payload)
         {
             try
             {
                 // 事件入口已经切回 UI 线程，关闭无需排队清理下一场放映。
                 if (DifferentShow(payload)) return;
-                if (_canvasSlide != default)
+                if (IsExternalPresentationActive)
                 {
-                    // Agent 可能先发布 Close 再发布 End；同一场只由结束入口取一次快照。
-                    OnPPTSlideShowEnd(payload);
-                    _pptUIManager?.UpdateConnectionStatus(false);
+                    LogHelper.WriteLogToFile(
+                        "[PPT] 外部演示源激活期间忽略 PowerPoint 文稿关闭事件。",
+                        LogHelper.LogType.Info);
                     return;
                 }
-                CollapseAllPPTNavBarPreviews();
-                ResetPPTEnhancedPreviewCache();
-                _showGeneration++;
-                ResetPptUInkPages();
-                ResetShowMaps();
-                _memoryStreams.Clear();
+
+                // Agent 可能先发布 Close 再发布 End；状态机会把两者合并为一次收尾。
+                await RequestPowerPointPresentationEndAsync(
+                    payload,
+                    PptPresentationEndReason.PresentationClosed);
+
                 _pptUIManager?.UpdateConnectionStatus(false);
+                _singlePPTInkManager?.ClearAllStrokes();
+                ResetPPTStateVariables();
             }
             catch (COMException comEx)
             {
@@ -1441,19 +1464,18 @@ namespace Ink_Canvas
         {
             try
             {
-                Application.Current.Dispatcher.InvokeAsync(() =>
+                if (IsExternalPresentationActive) return;
+
+                // 通知UI管理器放映状态变化
+                _pptUIManager?.OnSlideShowStateChanged(isInSlideShow);
+
+                if (!isInSlideShow)
                 {
-                    // 通知UI管理器放映状态变化
-                    _pptUIManager?.OnSlideShowStateChanged(isInSlideShow);
+                    CollapseAllPPTNavBarPreviews();
+                }
 
-                    if (!isInSlideShow)
-                    {
-                        CollapseAllPPTNavBarPreviews();
-                    }
-
-                    // 检查主窗口可见性（用于仅PPT模式）
-                    CheckMainWindowVisibility();
-                });
+                // 检查主窗口可见性（用于仅PPT模式）
+                CheckMainWindowVisibility();
             }
             catch (Exception ex)
             {
@@ -1486,14 +1508,16 @@ namespace Ink_Canvas
         /// 
         /// 所有UI操作在UI线程异步执行，异常会被捕获并记录为错误日志。
         /// </remarks>
-        private async void OnPPTSlideShowBegin(object payload)
+        private void OnPPTSlideShowBegin(object payload)
+            => RequestPowerPointPresentationBegin(payload);
+
+        private async Task BeginPowerPointPresentationCoreAsync(object payload)
         {
             var wn = payload as SlideShowWindow;
             var agentState = payload as PPTState;
             // 放映已经开始：整个开始事件的执行期间都按放映档落位。
             // 不提前置 IsInPPTPresentationMode，避免 UpdateSlideShowStatus 误判
             // wasInSlideShow 而跳过放映提示；用短生命周期的场景标记覆盖这段窗口期。
-            _pptSlideShowBeginning = true;
             try
             {
                 // 进入放映的收纳/展开由 IsAutoFoldInPPTSlideShow 决定，所以必须在它之前记录，
@@ -1583,7 +1607,6 @@ namespace Ink_Canvas
                 _memoryStreams.Clear();
                 ObserveShowPage(currentSlide, _canvasSlide);
                 int openingShow = _showGeneration;
-                isEnteredSlideShowEndEvent = false;
                 if (Settings.Automation.IsAutoFoldInPPTSlideShow)
                 {
                     if (!isFloatingBarFolded)
@@ -1607,7 +1630,9 @@ namespace Ink_Canvas
                     if (openingShow != _showGeneration) return;
                 }
 
-                await Application.Current.Dispatcher.InvokeAsync(async () =>
+                if (_pptPresentationEndRequested) return;
+
+                async Task ApplyPresentationUiAsync()
                 {
                     if (openingShow != _showGeneration) return;
                     if (activePresentation != null && _singlePPTInkManager != null)
@@ -1638,8 +1663,7 @@ namespace Ink_Canvas
                     // 更新UI状态
                     _pptUIManager?.UpdateSlideShowStatus(true, currentSlide, totalSlides);
 
-                    // 设置浮动栏透明度和边距
-                    _pptUIManager?.SetFloatingBarOpacity(Settings.Appearance.ViewboxFloatingBarOpacityInPPTValue);
+                    // 浮动栏透明度由 UpdateSlideShowStatus 按统一状态规则同步，这里只设置边距。
                     ApplyFloatingBarMenuOpacity();
                     _pptUIManager?.SetMainPanelMargin(new Thickness(10, 10, 10, 10));
 
@@ -1664,12 +1688,12 @@ namespace Ink_Canvas
                     }
 
                     // 白板退出后才恢复归档当前页，避免把 PPT 批注装入白板。
-                    if (uinkArchivePath != null && openingShow == _showGeneration && !isEnteredSlideShowEndEvent)
+                    if (uinkArchivePath != null && openingShow == _showGeneration && !_pptPresentationEndRequested)
                     {
                         if (_currentSlideShowPosition == currentSlide) LoadCurrentSlideInk(currentSlide);
                         WatchUInkResourcesOnClose();
                         string notice = await RestorePptShowUInkAsync(uinkArchivePath, totalSlides);
-                        if (openingShow != _showGeneration || isEnteredSlideShowEndEvent) return;
+                        if (openingShow != _showGeneration || _pptPresentationEndRequested) return;
                         if (notice != null) ShowNotification(notice);
                     }
 
@@ -1718,7 +1742,9 @@ namespace Ink_Canvas
                         System.Diagnostics.Debug.WriteLine("[SmartMode] SlideShowBegin, refreshing regions...");
                         RefreshSmartModeRegions();
                     }
-                });
+                }
+
+                await ApplyPresentationUiAsync();
 
                 // 放映档落位只做一次，而且必须等三件事都排完：
                 //   1. UpdateSlideShowStatus 应用 PPT 模式可见性（Normal 优先级，先于本续体执行）；
@@ -1741,10 +1767,6 @@ namespace Ink_Canvas
             catch (Exception ex)
             {
                 LogHelper.WriteLogToFile($"处理幻灯片放映开始事件失败: {ex}", LogHelper.LogType.Error);
-            }
-            finally
-            {
-                _pptSlideShowBeginning = false;
             }
         }
 
@@ -2114,15 +2136,21 @@ namespace Ink_Canvas
         /// 处理 PowerPoint 幻灯片放映结束时的清理与界面恢复，包括保存当前幻灯片墨迹、重置墨迹管理器状态、恢复主题与工具栏显示，并根据配置折叠或展示浮动工具栏等 UI 调整。
         /// </summary>
         /// <param name="pres">触发结束事件的 PowerPoint 演示文稿（Presentation）实例，用于保存墨迹并尝试读取放映时的当前页码。</param>
-        private async void OnPPTSlideShowEnd(object payload)
+        private void OnPPTSlideShowEnd(object payload)
+            => _ = RequestPowerPointPresentationEndAsync(
+                payload,
+                PptPresentationEndReason.SlideShowEnd);
+
+        private async Task FinalizePowerPointPresentationCoreAsync(
+            object payload,
+            PptPresentationEndReason reason)
         {
             var pres = payload as Presentation;
             var agentState = payload as PPTState;
             try
             {
-                if (DifferentShow(payload) || isEnteredSlideShowEndEvent) return;
+                if (DifferentShow(payload)) return;
                 int endingShow = _showGeneration;
-                isEnteredSlideShowEndEvent = true;
                 // 获取当前播放页码，优先使用跟踪的页码，否则尝试从PPT管理器获取
                 int currentPage = _currentSlideShowPosition;
                 if (currentPage <= 0)
@@ -2256,8 +2284,7 @@ namespace Ink_Canvas
                         HideFloatingBarExitPPTBtn();
 
                         _pptUIManager?.SetMainPanelMargin(new Thickness(10, 10, 10, 55));
-                        _pptUIManager?.SetFloatingBarOpacity(Settings.Appearance.ViewboxFloatingBarOpacityValue);
-                        ApplyFloatingBarMenuOpacity();
+                        // 透明度及菜单透明度已由 SettleFloatingBarAfterPPTSlideShowAsync 统一恢复。
 
                         if (currentMode != 0)
                         {
@@ -2266,6 +2293,8 @@ namespace Ink_Canvas
                             AutomationBootstrap.Monitor?.NotifyInternalStateChanged();
                         }
 
+                        // 菜单透明度要在 currentMode 复位后应用，避免继续选中 PPT 专用透明度。
+                        ApplyFloatingBarMenuOpacity();
                         SyncPdfPageSidebarWithCanvas();
 
                         ClearStrokes(true);
@@ -2309,7 +2338,9 @@ namespace Ink_Canvas
             }
             catch (Exception ex)
             {
-                LogHelper.WriteLogToFile($"处理幻灯片放映结束事件失败: {ex}", LogHelper.LogType.Error);
+                LogHelper.WriteLogToFile(
+                    $"处理幻灯片放映结束事件失败 ({reason}): {ex}",
+                    LogHelper.LogType.Error);
             }
         }
         #endregion
@@ -2646,7 +2677,7 @@ namespace Ink_Canvas
         /// <remarks>
         /// 将与 PowerPoint 播放和状态追踪相关的内部字段重置为初始默认值。
         /// 具体重置的字段包括：
-        /// 1. 播放结束重入保护标志（isEnteredSlideShowEndEvent）
+        /// 1. 放映结束请求标志（由统一生命周期状态机维护）
         /// 2. 上次播放页码（_lastPlaybackPage）
         /// 3. 导航标志（_shouldNavigateToLastPage）
         /// 4. 当前放映位置（_currentSlideShowPosition）
@@ -2661,8 +2692,7 @@ namespace Ink_Canvas
         {
             try
             {
-                // 重置PPT放映结束事件标志
-                isEnteredSlideShowEndEvent = false;
+                _pptPresentationEndRequested = false;
 
                 // 重置上次播放位置相关字段
                 _lastPlaybackPage = 0;
@@ -2969,7 +2999,6 @@ namespace Ink_Canvas
                 GridTransparencyFakeBackground.Opacity = 1;
                 GridTransparencyFakeBackground.Background = new SolidColorBrush(StringToColor("#01FFFFFF"));
                 SetTransparentNotHitThrough();
-                CursorIcon_Click(null, null);
 
                 if (Settings.PowerPointSettings.EnablePPTButtonEnhancedPreview && bar != null)
                 {
@@ -2977,7 +3006,10 @@ namespace Ink_Canvas
                     var targetBar = ResolvePreviewTargetBar(bar);
                     if (targetBar == null)
                     {
-                        _pptManager.TryShowSlideNavigation();
+                        if (_pptManager.TryShowSlideNavigation())
+                        {
+                            SwitchToCursorForNativeNavigation();
+                        }
                     }
                     else if (targetBar.IsPreviewExpanded)
                     {
@@ -2989,7 +3021,11 @@ namespace Ink_Canvas
                         if (slides == null || slides.Count == 0)
                         {
                             LogHelper.WriteLogToFile("PPT增强预览未生成可用缩略图，改用默认导航", LogHelper.LogType.Warning);
-                            _pptManager.TryShowSlideNavigation();
+                            targetBar.IsPreviewExpanded = false;
+                            if (_pptManager.TryShowSlideNavigation())
+                            {
+                                SwitchToCursorForNativeNavigation();
+                            }
                         }
                         else
                         {
@@ -3014,6 +3050,7 @@ namespace Ink_Canvas
                 {
                     if (_pptManager.TryShowSlideNavigation())
                     {
+                        SwitchToCursorForNativeNavigation(); //此处调用powerpoint自带的缩略图，所以要把批注关掉
                         if (Settings.PowerPointSettings.SkipAnimationsWhenGoNext)
                         {
                             ExceptionHandler.TryExecute(() => this.Activate(), "激活主窗口失败（PPT 导航时）");
@@ -3036,6 +3073,92 @@ namespace Ink_Canvas
             catch (Exception ex)
             {
                 LogHelper.WriteLogToFile($"PPT翻页控件操作失败: {ex}", LogHelper.LogType.Error);
+            }
+        }
+
+        /// <summary>
+        /// 临时把鼠标交还给 PowerPoint 自带的缩略图导航：
+        /// 先记录当前是否处于批注（非鼠标）状态到 IsCommentMode，再切到鼠标。
+        /// 缩略图关闭后可依据 IsCommentMode 决定是否恢复批注。
+        /// </summary>
+        private void SwitchToCursorForNativeNavigation()
+        {
+            // 先取状态再切鼠标：CursorIcon_Click 内部会停轮询并清理 IsCommentMode / IsSlideNavigationOpen
+            var wasCommentMode = IsAnnotating;
+
+            CursorIcon_Click(null, null);
+
+            IsCommentMode = wasCommentMode;
+            IsSlideNavigationOpen = true;   // 导航由调用方刚刚打开（TryShowSlideNavigation 已成功）
+            StartPPTNavStatePolling();
+        }
+
+        /// <summary>
+        /// 启动缩略图导航状态轮询。只在 TryShowSlideNavigation() 成功（导航确实打开）后调用。
+        /// Agent 模式读不到导航状态（TryShowSlideNavigationState 恒为 false），开轮询会在
+        /// 首个 500ms 内误判“导航已关闭”并把批注收回来挡住导航，因此直接跳过。
+        /// </summary>
+        private void StartPPTNavStatePolling()
+        {
+            if (_pptManager is PPTAgentLinkManager) return;
+
+            if (_pptNavStateTimer == null)
+            {
+                _pptNavStateTimer = new DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(PPTNavStatePollIntervalMs)
+                };
+                _pptNavStateTimer.Tick += PPTNavStateTimer_Tick;
+            }
+
+            _pptNavStateMissCount = 0;
+            _pptNavStateTimer.Start();
+        }
+
+        /// <summary>
+        /// 停止轮询。不清 IsCommentMode，是否恢复批注由恢复方法自行判断。
+        /// </summary>
+        private void StopPPTNavStatePolling()
+        {
+            _pptNavStateTimer?.Stop();
+            _pptNavStateMissCount = 0;
+        }
+
+        private void PPTNavStateTimer_Tick(object sender, EventArgs e)
+        {
+            IsSlideNavigationOpen = _pptManager?.TryShowSlideNavigationState() == true;
+
+            if (IsSlideNavigationOpen)
+            {
+                _pptNavStateMissCount = 0;
+                return;
+            }
+
+            // 连续两次读到关闭才认为用户真的离开了缩略图页面，
+            // 避免 PowerPoint 应用状态的瞬间抖动导致误恢复。
+            if (++_pptNavStateMissCount < 2) return;
+
+            StopPPTNavStatePolling();
+            RestoreCommentAfterNavigation();
+        }
+
+        /// <summary>
+        /// 缩略图导航关闭后把批注还给用户。只在进入导航前本处于批注状态时执行；
+        /// 笔的类型/颜色/宽度都是全局状态，CursorIcon_Click 没有改过它们，因此无需额外还原。
+        /// </summary>
+        private void RestoreCommentAfterNavigation()
+        {
+            if (!IsCommentMode) return;
+
+            IsCommentMode = false;
+
+            try
+            {
+                PenIcon_Click(null, null);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.WriteLogToFile($"恢复批注失败: {ex}", LogHelper.LogType.Warning);
             }
         }
 
@@ -3600,7 +3723,10 @@ namespace Ink_Canvas
                 // 没有 PPT COM 会话，下面的幻灯片墨迹保存与 TryEndSlideShow 全部不适用。
                 if (IsExternalPresentationActive)
                 {
-                    _presentationSourceService?.ForceEnd("用户点击退出按钮");
+                    if (_presentationSourceService != null)
+                    {
+                        await _presentationSourceService.ForceEnd("用户点击退出按钮");
+                    }
                     return;
                 }
 
@@ -3652,28 +3778,23 @@ namespace Ink_Canvas
 
                 QueueEndSlideShow();
 
-                await Task.Delay(150);
-
-                // 退出后统一收尾：不依赖“幻灯片放映结束”事件与这里的先后顺序，
-                // 由状态机按 ExitPPTFoldMode 幂等地折叠/展开，再显式落地最终位置。
-                await SettleFloatingBarAfterPPTSlideShowAsync();
+                // 用户退出是明确的结束意图，不再等待 Office 事件“碰巧”先到。
+                // 若放映结束事件已经启动收尾，这里会直接复用同一个结束任务。
+                await RequestPowerPointPresentationEndAsync(
+                    null,
+                    PptPresentationEndReason.UserRequested);
             }
             catch (Exception ex)
             {
                 LogHelper.WriteLogToFile($"结束PPT放映操作异常: {ex}", LogHelper.LogType.Error);
 
-                // 确保UI状态正确
-                await Application.Current.Dispatcher.InvokeAsync(() =>
-                {
-                    _pptUIManager?.UpdateSlideShowStatus(false);
-                    _pptUIManager?.UpdateSidebarExitButtons(false);
-                    HideFloatingBarExitPPTBtn();
-                    CheckMainWindowVisibility();
-                });
+                await RequestPowerPointPresentationEndAsync(
+                    null,
+                    PptPresentationEndReason.UserRequested);
 
-                // 异常情况下也手动处理自动收纳
-                // HandleManualSlideShowEnd 内部已完成形态收敛与位置落地，这里不再重复收尾，避免两次居中互相覆盖
-                await HandleManualSlideShowEnd();
+                _pptUIManager?.UpdateSidebarExitButtons(false);
+                HideFloatingBarExitPPTBtn();
+                CheckMainWindowVisibility();
             }
         }
 
@@ -3681,8 +3802,17 @@ namespace Ink_Canvas
         /// PPT 放映收尾：按 ExitPPTFoldMode 收敛浮动栏形态（幂等），可选立即落地最终位置。
         /// 退出按钮、放映结束事件、连接断开三条路径共用，避免各自读一次折叠标志再决定是否居中。
         /// </summary>
-        private Task SettleFloatingBarAfterPPTSlideShowAsync(bool applyFinalPosition = true)
-            => SettleFloatingBarAfterExitAsync(ShouldFoldAfterPPTSlideShow(), applyFinalPosition, "PPT 放映退出");
+        private async Task SettleFloatingBarAfterPPTSlideShowAsync(bool applyFinalPosition = true)
+        {
+            await SettleFloatingBarAfterExitAsync(
+                ShouldFoldAfterPPTSlideShow(), applyFinalPosition, "PPT 放映退出");
+
+            // 所有退出入口（正常事件、手动退出、连接断开及异常兜底）都经过这里。
+            // 透明度必须在浮动栏形态/位置收敛后恢复，并等待 Dispatcher 真正执行，
+            // 否则调用方可能已经完成“窗口上移”，而透明度写入仍留在队列中。
+            if (_pptUIManager != null)
+                await _pptUIManager.SetFloatingBarOpacityAsync(Settings.Appearance.ViewboxFloatingBarOpacityValue);
+        }
 
         /// <summary>
         /// 按用户配置判断退出 PPT 放映后浮动栏是否应收纳。
@@ -3699,24 +3829,6 @@ namespace Ink_Canvas
                     // 跟随进入放映前的形态；未记录来源（如放映中途启动）时按展开处理
                     return _hasFloatingBarStateBeforePPT && _floatingBarFoldedBeforePPT;
             }
-        }
-
-        /// <summary>
-        /// 手动处理 PPT 放映结束：收起导航预览后，按用户策略收敛浮动栏形态并落地位置。
-        /// </summary>
-        private async Task HandleManualSlideShowEnd()
-        {
-            try
-            {
-                await Application.Current.Dispatcher.InvokeAsync(() => CollapseAllPPTNavBarPreviews());
-            }
-            catch (Exception ex)
-            {
-                LogHelper.WriteLogToFile($"手动处理PPT放映结束收起导航预览失败: {ex}", LogHelper.LogType.Error);
-            }
-
-            // 形态收敛与位置落地统一走状态机 helper，重复调用不会重播动画。
-            await SettleFloatingBarAfterPPTSlideShowAsync();
         }
 
         /// <summary>

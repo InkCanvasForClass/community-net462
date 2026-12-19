@@ -172,6 +172,7 @@ namespace Ink_Canvas
         /// </remarks>
         private void ClearStrokes(bool isErasedByCode)
         {
+            if (!isErasedByCode && TryPresentationAnnotationCommand("clear")) return;
             EndBoardRoaming();
             ClearAllSelection();
             _currentCommitType = CommitReason.ClearingCanvas;
@@ -195,6 +196,7 @@ namespace Ink_Canvas
         /// </summary>
         internal void ClearCanvasContentFromAutomation()
         {
+            if (TryPresentationAnnotationCommand("clear")) return;
             ClearStrokes(true);
         }
 

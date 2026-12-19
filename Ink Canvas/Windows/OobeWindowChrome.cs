@@ -1,23 +1,15 @@
 using System;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
-using HandyControl.Tools;
+using Ink_Canvas.Helpers;
 
 namespace Ink_Canvas.Windows
 {
-    /// <summary>OOBE 窗口统一使用 HandyControls 的 WindowWin10 外观，并去掉系统标题栏颜色。</summary>
+    /// <summary>OOBE 窗口统一使用 HandyControls 的 WindowWin10 外观，并保持 Win10/Win11 边框与背景一致。</summary>
     internal static class OobeWindowChrome
     {
-        private const int DwmwaUseImmersiveDarkMode = 20;
-        private const int DwmwaCaptionColor = 35;
-        private const int DwmwaColorNone = unchecked((int)0xFFFFFFFE);
-
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
-
         /// <summary>在加载 XAML 前把 HandyControls 的应用主题对齐到用户设置，避免首帧闪成浅色。</summary>
         public static void ApplyApplicationTheme()
         {
@@ -56,56 +48,107 @@ namespace Ink_Canvas.Windows
                 window.Style = style;
             }
 
-            window.WindowStyle = WindowStyle.None;
+            // Keep WS_CAPTION/WS_THICKFRAME for DWM minimize/restore animation and Aero Snap.
+            // HandyWindowChromeHelper strips WS_SYSMENU so native caption buttons never appear.
+            window.WindowStyle = WindowStyle.SingleBorderWindow;
 
-            var chrome = WindowChrome.GetWindowChrome(window);
-            if (chrome == null)
+            if (window is HandyChromeWindow chromeWindow)
             {
-                chrome = new WindowChrome();
-                WindowChrome.SetWindowChrome(window, chrome);
+                chromeWindow.SetChromeGlassMode(ChromeGlassMode.ShadowOnly);
+                chromeWindow.ApplyWindowFrameAppearance(isDark, backdropApplied: false);
+            }
+            else
+            {
+                var chrome = WindowChrome.GetWindowChrome(window);
+                if (chrome == null)
+                {
+                    chrome = new WindowChrome();
+                    WindowChrome.SetWindowChrome(window, chrome);
+                }
+                HandyWindowChromeHelper.ApplyWindowChromeFlags(chrome);
+                chrome.CaptionHeight = window.NonClientAreaHeight;
+                chrome.GlassFrameThickness = HandyWindowChromeHelper.ToGlassFrameThickness(ChromeGlassMode.ShadowOnly);
+                chrome.ResizeBorderThickness = new Thickness(6);
             }
 
-            chrome.CaptionHeight = window.NonClientAreaHeight;
-            chrome.GlassFrameThickness = new Thickness(-1);
-            chrome.ResizeBorderThickness = new Thickness(6);
-
             ApplyDwmDarkMode(window, isDark);
-            ApplyCaptionColor(window);
+            HandyWindowChromeHelper.Attach(window);
             ApplyBackdrop(window, "None");
         }
 
-        public static void ApplyBackdrop(HandyControl.Controls.Window window, string backdropName)
+        public static WindowBackdropHelper.WindowBackdropResult ApplyBackdrop(
+            HandyControl.Controls.Window window, string backdropName)
         {
-            if (window == null) return;
+            if (window == null) return new WindowBackdropHelper.WindowBackdropResult(false, false);
 
-            BackdropType type;
-            switch ((backdropName ?? string.Empty).Trim().ToLowerInvariant())
-            {
-                case "mica": type = BackdropType.Mica; break;
-                case "acrylic":
-                case "acrylic10":
-                case "acrylic11":
-                case "transient": type = BackdropType.Acrylic; break;
-                case "tabbed": type = BackdropType.Tabbed; break;
-                default: type = BackdropType.Disable; break;
-            }
-
+            var isDark = ResolveIsDark();
+            WindowBackdropHelper.WindowBackdropResult result;
             try
             {
-                MicaHelper.Apply(window, type, true);
+                // 与设置窗口共用同一套解析：亚克力（自动）优先原生，亚克力 10/模糊强制传统。
+                result = WindowBackdropHelper.ApplyBackdrop(window, backdropName, isDark);
             }
             catch
             {
-                // 系统不支持时退回纯色背景。
+                result = new WindowBackdropHelper.WindowBackdropResult(false, false);
             }
 
-            var regionBrush = window.TryFindResource("RegionBrush") as Brush;
-            bool transparent = type != BackdropType.Disable;
-            window.Background = transparent ? Brushes.Transparent : regionBrush;
-            window.NonClientAreaBackground = transparent ? Brushes.Transparent : regionBrush;
+            bool applied = result.Applied;
+            bool usesLegacyAccent = result.UsesLegacyAccent;
 
-            ApplyDwmDarkMode(window, ResolveIsDark());
-            ApplyCaptionColor(window);
+            // 先同步表面画刷：背景未生效（无背景/系统不支持）时回退到 hc 主题的不透明色，
+            // 再取 RegionBrush 作为窗口底色，避免拿到旧的半透明覆盖值。
+            Ink_Canvas.Windows.SettingsViews.Handy.SettingsSurfaceResources.ReapplyAll(isDark, applied);
+
+            var regionBrush = window.TryFindResource("RegionBrush") as Brush;
+            window.Background = applied ? Brushes.Transparent : regionBrush;
+            window.NonClientAreaBackground = applied ? Brushes.Transparent : regionBrush;
+
+            var glassMode = HandyWindowChromeHelper.GetChromeGlassMode(applied, usesLegacyAccent);
+            if (window is HandyChromeWindow chromeWindow)
+            {
+                chromeWindow.SetChromeGlassMode(glassMode);
+                chromeWindow.ApplyWindowFrameAppearance(isDark, applied);
+            }
+            else
+            {
+                var chrome = WindowChrome.GetWindowChrome(window);
+                if (chrome != null)
+                {
+                    HandyWindowChromeHelper.ApplyWindowChromeFlags(chrome);
+                    chrome.GlassFrameThickness = HandyWindowChromeHelper.ToGlassFrameThickness(glassMode);
+                }
+            }
+
+            ApplyDwmDarkMode(window, isDark);
+            HandyWindowChromeHelper.Attach(window);
+            return result;
+        }
+
+        public static void ReapplyBackdropAfterStateChange(
+            HandyChromeWindow window,
+            string backdropName,
+            bool applied,
+            bool usesLegacyAccent,
+            bool fromMinimized)
+        {
+            if (window == null || !applied) return;
+
+            var isDark = ResolveIsDark();
+            if (usesLegacyAccent)
+            {
+                WindowBackdropHelper.ReapplyLegacyEffect(window, backdropName, isDark, forceReset: fromMinimized);
+                var glassMode = HandyWindowChromeHelper.GetChromeGlassMode(backdropApplied: true, usesLegacyAccent: true);
+                window.SetChromeGlassMode(glassMode);
+                window.ApplyWindowFrameAppearance(isDark, backdropApplied: true);
+                window.Background = Brushes.Transparent;
+                window.NonClientAreaBackground = Brushes.Transparent;
+            }
+            else
+            {
+                WindowBackdropHelper.ReapplyNativeEffect(window, backdropName);
+                ApplyDwmDarkMode(window, isDark);
+            }
         }
 
         /// <summary>与设置窗口保持同一套深浅色判定：0 浅色 / 1 深色 / 2 跟随系统。</summary>
@@ -135,33 +178,13 @@ namespace Ink_Canvas.Windows
 
         private static void ApplyDwmDarkMode(Window window, bool isDark)
         {
-            var handle = new WindowInteropHelper(window).EnsureHandle();
-            if (handle == IntPtr.Zero) return;
-
-            int value = isDark ? 1 : 0;
             try
             {
-                DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkMode, ref value, sizeof(int));
+                WindowBackdropHelper.ApplyImmersiveDarkMode(window, isDark);
             }
             catch
             {
                 // 旧系统不支持沉浸式深色标题栏。
-            }
-        }
-
-        private static void ApplyCaptionColor(Window window)
-        {
-            var handle = new WindowInteropHelper(window).EnsureHandle();
-            if (handle == IntPtr.Zero) return;
-
-            int colorNone = DwmwaColorNone;
-            try
-            {
-                DwmSetWindowAttribute(handle, DwmwaCaptionColor, ref colorNone, sizeof(int));
-            }
-            catch
-            {
-                // 旧系统没有该属性。
             }
         }
     }

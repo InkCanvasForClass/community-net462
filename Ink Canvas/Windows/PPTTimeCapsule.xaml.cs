@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Threading;
 
 namespace Ink_Canvas.Windows
@@ -73,6 +74,12 @@ namespace Ink_Canvas.Windows
             Loaded += PPTTimeCapsule_Loaded;
             Unloaded += PPTTimeCapsule_Unloaded;
             IsVisibleChanged += PPTTimeCapsule_IsVisibleChanged;
+        }
+
+        internal void AttachExternalShadow(ClickThroughShadowHost host)
+        {
+            if (MainCapsule?.Effect is DropShadowEffect effect)
+                host?.RegisterBorderShadow(MainCapsule, effect);
         }
 
         private void PPTTimeCapsule_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -785,7 +792,7 @@ namespace Ink_Canvas.Windows
         {
             // 记录拖拽起始点
             isDragging = false;
-            dragStartPoint = e.GetPosition(Application.Current.MainWindow);
+            dragStartPoint = e.GetPosition(Window.GetWindow(this) ?? Application.Current.MainWindow);
             dragStartOffsetX = CapsuleDragTransform.X;
             dragStartOffsetY = CapsuleDragTransform.Y;
             MainCapsule.CaptureMouse();
@@ -796,7 +803,7 @@ namespace Ink_Canvas.Windows
         {
             if (!MainCapsule.IsMouseCaptured) return;
 
-            var currentPoint = e.GetPosition(Application.Current.MainWindow);
+            var currentPoint = e.GetPosition(Window.GetWindow(this) ?? Application.Current.MainWindow);
             double deltaX = currentPoint.X - dragStartPoint.X;
             double deltaY = currentPoint.Y - dragStartPoint.Y;
 

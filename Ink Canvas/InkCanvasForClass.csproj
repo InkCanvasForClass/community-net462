@@ -4,6 +4,7 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>Ink_Canvas</RootNamespace>
     <AssemblyName>InkCanvasForClass</AssemblyName>
+    <StartupObject>Ink_Canvas.Program</StartupObject>
     <TargetFramework>net462</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -31,6 +32,7 @@
     <Configurations>Debug;Release</Configurations>
     <Platforms>AnyCPU;x86;x64</Platforms>
     <LangVersion>10</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);CA1416;NU1701;MSB3270;CS8012;NETSDK1138;CS9269</NoWarn>
     <!-- PolySharp (传递依赖，经 Vortice→SharpGen.Runtime 引入) 在 .NET 10 SDK 下与既有的
          UnscopedRefAttribute 定义冲突 (CS0101/CS0579)。该 polyfill 类型已由其他来源提供，
@@ -124,6 +126,18 @@
     <None Include="app.manifest" />
   </ItemGroup>
   <ItemGroup>
+    <None Remove="Resources\Icons\Toolbar\toolbar-icons-outline.svg" />
+    <None Remove="Resources\Icons\Toolbar\toolbar-icons-solid.svg" />
+    <EmbeddedResource Include="Resources\Icons\Toolbar\toolbar-icons-outline.svg"
+                      LogicalName="InkCanvas.ToolbarIcons.Outline.svg" />
+    <EmbeddedResource Include="Resources\Icons\Toolbar\toolbar-icons-solid.svg"
+                      LogicalName="InkCanvas.ToolbarIcons.Solid.svg" />
+    <EmbeddedResource Include="Ink\Gpu\Shaders\GpuInkVertexShader.cso"
+                      LogicalName="InkCanvas.GpuInk.VS.cso" />
+    <EmbeddedResource Include="Ink\Gpu\Shaders\GpuInkPixelShader.cso"
+                      LogicalName="InkCanvas.GpuInk.PS.cso" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Costura.Fody" Version="6.1.0">
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
@@ -176,7 +190,8 @@
     <PackageReference Include="Vortice.DirectComposition" Version="2.4.2" />
     <PackageReference Include="Vortice.DXGI" Version="2.4.2" />
     <!-- 视频展台：DirectShow + VMR9 Renderless + D3DImage 零拷贝 GPU 渲染（兼容 Win7 SP1+ 和 Win10+） -->
-    <PackageReference Include="JerryShaw.WPFMediaKit" Version="1.0.1" />
+    <ProjectReference Include="..\vendor\WPFMediaKit\Source\WPF MediaKit.csproj" />
+
   </ItemGroup>
   <ItemGroup Condition="$(EnableNativeImage) == 'true' And $(Platform) != 'AnyCPU' And $(Platform) != 'ARM64'">
     <PackageReference Include="Microsoft.DotNet.Framework.NativeImageCompiler" Version="1.0.0">
@@ -185,6 +200,7 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\touchsuite\src\TouchSuite.RawInput\TouchSuite.RawInput.csproj" />
     <ProjectReference Include="..\InkCanvas.PluginSdk\InkCanvas.PluginSdk.csproj" />
     <ProjectReference Include="..\InkCanvas.Controls\InkCanvas.Controls.csproj" />
     <ProjectReference Include="..\InkCanvas.PPTAgent.Contracts\InkCanvas.PPTAgent.Contracts.csproj" />

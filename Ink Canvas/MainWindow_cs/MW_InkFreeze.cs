@@ -2,6 +2,7 @@ using Ink_Canvas.Controls;
 using Ink_Canvas.Controls.Toolbar.FloatingToolbar;
 using Ink_Canvas.Helpers;
 using Ink_Canvas.Properties;
+using Ink_Canvas.Windows.SettingsViews.Helpers;
 using System;
 using System.Threading.Tasks;
 using System.Windows;
@@ -65,6 +66,8 @@ namespace Ink_Canvas
                     return false;
             }
         }
+
+        internal bool IsCurrentPageFrozenForToolbar => IsCurrentPageFrozen;
 
         private string NormalizeToolModeForFreeze(string mode)
         {
@@ -166,6 +169,22 @@ namespace Ink_Canvas
             return true;
         }
 
+        internal void ToggleFreezeMode_MouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (IsScreenBackgroundFrozen)
+            {
+                ToggleScreenBackgroundFreeze_MouseUp(sender, e);
+                return;
+            }
+            if (IsCurrentPageFrozen || currentMode != 0 ||
+                !SettingsManager.Settings.Canvas.FreezeBackgroundByDefault)
+            {
+                ToggleInkFreeze_MouseUp(sender, e);
+                return;
+            }
+            ToggleScreenBackgroundFreeze_MouseUp(sender, e);
+        }
+
         internal async void ToggleInkFreeze_MouseUp(object sender, MouseButtonEventArgs e)
         {
             try
@@ -207,11 +226,11 @@ namespace Ink_Canvas
             {
                 if (Freeze_Icon != null)
                 {
-                    bool isFrozen = IsCurrentPageFrozen;
+                    bool isFrozen = IsCurrentPageFrozen || IsScreenBackgroundFrozen;
                     Freeze_Icon.Label = isFrozen ? FloatingBarStrings.FloatingBar_Unfreeze : FloatingBarStrings.FloatingBar_Freeze;
                     InkResourceCache.SetGeometry(Freeze_Icon.Icon, isFrozen
-                        ? XamlGraphicsIconGeometries.UnfreezeIconGeometry
-                        : XamlGraphicsIconGeometries.FreezeIconGeometry);
+                        ? ToolbarSvgIcons.UnfreezeIconGeometry
+                        : ToolbarSvgIcons.FreezeIconGeometry);
 
                     var foreground = FloatBarForegroundColor;
                     var frozenColor = IsCurrentThemeDark() ? Color.FromRgb(102, 204, 255) : Color.FromRgb(30, 58, 138);
@@ -224,9 +243,7 @@ namespace Ink_Canvas
                     int pageIndex = GetCurrentFreezePageIndex();
                     bool isFrozen = IsPageFrozen(pageIndex);
                     BoardInkFreezeBtn.Label = isFrozen ? FloatingBarStrings.FloatingBar_Unfreeze : FloatingBarStrings.FloatingBar_Freeze;
-                    BoardInkFreezeBtn.IconGeometry = isFrozen
-                        ? XamlGraphicsIconGeometries.UnfreezeIconGeometry
-                        : XamlGraphicsIconGeometries.FreezeIconGeometry;
+                    BoardInkFreezeBtn.IconGeometry = ToolbarSvgIcons.Current("board-ink-freeze");
 
                     var accent = Application.Current.TryFindResource("FloatingBarAccentBrush") as Brush
                         ?? InkResourceCache.GetBrush(Color.FromRgb(37, 99, 235));
@@ -254,6 +271,7 @@ namespace Ink_Canvas
             {
                 LogHelper.WriteLogToFile($"更新冻结按钮状态失败: {ex.Message}", LogHelper.LogType.Warning);
             }
+            RefreshBoardToolbarRuleVisibility();
         }
 
         internal async void BoardInkFreeze_MouseUp(object sender, MouseButtonEventArgs e)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -12,6 +13,10 @@ namespace Ink_Canvas.Helpers
     {
         [DllImport("kernel32.dll")]
         internal static extern long GetTickCount64();
+
+        internal static int ProcessId => Process.GetCurrentProcess().Id;
+
+        internal static string ProcessPath => Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

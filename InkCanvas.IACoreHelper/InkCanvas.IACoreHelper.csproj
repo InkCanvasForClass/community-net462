@@ -56,7 +56,10 @@
       <Private>false</Private>
     </Reference>
   </ItemGroup>
-
+  <ItemGroup>
+    <Compile Include="..\Ink Canvas\Helpers\Windows7CompatibilityBootstrap.cs"
+             Link="Windows7CompatibilityBootstrap.cs" />
+  </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
   </ItemGroup>

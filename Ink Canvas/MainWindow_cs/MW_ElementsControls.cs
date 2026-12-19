@@ -43,6 +43,10 @@ namespace Ink_Canvas
         /// <summary>为 true 时，下一次成功算出 PDF 边界后的侧栏定位使用宿主 Visual 变换（仅用于刚插入/恢复 PDF 的首帧对齐）。</summary>
         private bool _pdfSidebarNextPositionUseHostTransform;
 
+        private bool ShouldShowElementTransformControls(FrameworkElement element)
+            => element != null && (IsBitmapLikeCanvasElement(element)
+                || _pluginCanvasElementsWithTransformControls.TryGetValue(element, out _));
+
         #region Image
         /// <summary>
         /// 处理图片插入按钮点击事件
@@ -339,13 +343,13 @@ namespace Ink_Canvas
                 ApplyMouseDragTransform(element, currentPoint, dragStartPoint);
 
                 // 如果是图片元素，更新工具栏位置
-                if (IsBitmapLikeCanvasElement(element) && BorderImageSelectionControl?.Visibility == Visibility.Visible)
+                if (ShouldShowElementTransformControls(element) && BorderImageSelectionControl?.Visibility == Visibility.Visible)
                 {
                     UpdateImageSelectionToolbarPosition(element);
                 }
 
                 // 如果是图片元素，更新选择点位置
-                if (IsBitmapLikeCanvasElement(element) && ImageSelectionOverlay?.Visibility == Visibility.Visible)
+                if (ShouldShowElementTransformControls(element) && ImageSelectionOverlay?.Visibility == Visibility.Visible)
                 {
                     UpdateImageResizeHandlesPosition(GetElementActualBounds(element));
                 }
@@ -391,13 +395,13 @@ namespace Ink_Canvas
                 ApplyWheelScaleTransform(element, e);
 
                 // 如果是图片元素，更新工具栏位置
-                if (IsBitmapLikeCanvasElement(element) && BorderImageSelectionControl?.Visibility == Visibility.Visible)
+                if (ShouldShowElementTransformControls(element) && BorderImageSelectionControl?.Visibility == Visibility.Visible)
                 {
                     UpdateImageSelectionToolbarPosition(element);
                 }
 
                 // 如果是图片元素，更新选择点位置
-                if (IsBitmapLikeCanvasElement(element) && ImageSelectionOverlay?.Visibility == Visibility.Visible)
+                if (ShouldShowElementTransformControls(element) && ImageSelectionOverlay?.Visibility == Visibility.Visible)
                 {
                     UpdateImageResizeHandlesPosition(GetElementActualBounds(element));
                 }
@@ -496,13 +500,13 @@ namespace Ink_Canvas
                 ApplyTouchManipulationTransform(element, e);
 
                 // 如果是图片元素，更新工具栏位置
-                if (IsBitmapLikeCanvasElement(element) && BorderImageSelectionControl?.Visibility == Visibility.Visible)
+                if (ShouldShowElementTransformControls(element) && BorderImageSelectionControl?.Visibility == Visibility.Visible)
                 {
                     UpdateImageSelectionToolbarPosition(element);
                 }
 
                 // 如果是图片元素，更新选择点位置
-                if (IsBitmapLikeCanvasElement(element) && ImageSelectionOverlay?.Visibility == Visibility.Visible)
+                if (ShouldShowElementTransformControls(element) && ImageSelectionOverlay?.Visibility == Visibility.Visible)
                 {
                     UpdateImageResizeHandlesPosition(GetElementActualBounds(element));
                 }
@@ -818,7 +822,7 @@ namespace Ink_Canvas
                 return;
             }
 
-            if (IsBitmapLikeCanvasElement(element))
+            if (ShouldShowElementTransformControls(element))
             {
                 if (BorderImageSelectionControl != null)
                 {
@@ -1474,26 +1478,12 @@ namespace Ink_Canvas
         private async Task RestorePdfFromElementInfoAsync(CanvasElementInfo info, int generation)
         {
             if (info == null || inkCanvas == null || generation != _uinkOpenGeneration) return;
-            if (!string.Equals(info.Type, "Pdf", StringComparison.OrdinalIgnoreCase)) return;
-            if (string.IsNullOrEmpty(info.SourcePath) || !File.Exists(info.SourcePath)) return;
 
             try
             {
                 var owner = PdfPageIdentity();
-                var view = new PdfEmbeddedView
-                {
-                    Name = "pdf_" + DateTime.Now.ToString("yyyyMMdd_HH_mm_ss_fff")
-                };
-                if (!await RestorePdfFromElementInfoAsync(info, view, () => owner == PdfPageIdentity())) return;
-
-                if (info.Width > 0) view.Width = info.Width;
-                if (info.Height > 0) view.Height = info.Height;
-
-                InkCanvas.SetLeft(view, info.Left);
-                InkCanvas.SetTop(view, info.Top);
-
-                InitializeElementTransform(view);
-                BindElementEvents(view);
+                var view = await CreatePdfFromElementInfoAsync(info, () => owner == PdfPageIdentity());
+                if (view == null) return;
                 inkCanvas.Children.Add(view);
                 _pdfSidebarNextPositionUseHostTransform = true;
                 CompleteRestoredPdf(view, generation);
@@ -1502,6 +1492,28 @@ namespace Ink_Canvas
             {
                 LogHelper.WriteLogToFile($"从 .elements.json 恢复 PDF 失败: {ex.Message}", LogHelper.LogType.Error);
             }
+        }
+
+        private async Task<PdfEmbeddedView> CreatePdfFromElementInfoAsync(CanvasElementInfo info, Func<bool> ownsPage)
+        {
+            if (!string.Equals(info.Type, "Pdf", StringComparison.OrdinalIgnoreCase)) return null;
+            if (string.IsNullOrEmpty(info.SourcePath) || !File.Exists(info.SourcePath)) return null;
+
+            var view = new PdfEmbeddedView
+            {
+                Name = "pdf_" + DateTime.Now.ToString("yyyyMMdd_HH_mm_ss_fff")
+            };
+            if (!await RestorePdfFromElementInfoAsync(info, view, ownsPage)) return null;
+
+            if (info.Width > 0) view.Width = info.Width;
+            if (info.Height > 0) view.Height = info.Height;
+
+            InkCanvas.SetLeft(view, info.Left);
+            InkCanvas.SetTop(view, info.Top);
+
+            InitializeElementTransform(view);
+            BindElementEvents(view);
+            return view;
         }
 
         // MEDIA-9：普通 sidecar 与 UInk 共用实际页数及页号钳制。UInk 控件已在所属撤销组中。
