@@ -709,4 +709,12 @@
   <data name="Automation_Action_RunActionGroup" xml:space="preserve">
     <value>Run action group</value>
   </data>
+
+  <data name="Automation_Action_RunScript" xml:space="preserve">
+    <value>Run script</value>
+  </data>
+
+  <data name="Automation_Field_Script" xml:space="preserve">
+    <value>Script</value>
+  </data>
 </root>

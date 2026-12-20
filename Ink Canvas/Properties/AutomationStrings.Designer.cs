@@ -390,5 +390,9 @@ namespace Ink_Canvas.Properties
         public static string Automation_Rule_StateGroup => ResourceManager.GetString(nameof(Automation_Rule_StateGroup), _resourceCulture);
 
         public static string Automation_Action_RunActionGroup => ResourceManager.GetString(nameof(Automation_Action_RunActionGroup), _resourceCulture);
+
+        public static string Automation_Action_RunScript => ResourceManager.GetString(nameof(Automation_Action_RunScript), _resourceCulture);
+
+        public static string Automation_Field_Script => ResourceManager.GetString(nameof(Automation_Field_Script), _resourceCulture);
     }
 }

@@ -95,6 +95,7 @@ namespace Ink_Canvas.WorkflowAutomation
             services.AddAction<ResetDesktopPositionActionSettings>("inkcanvas.resetdesktopposition", Properties.AutomationStrings.Automation_Action_ResetDesktopPosition, "DockBottom");
             services.AddAction<ResetPPTPositionActionSettings>("inkcanvas.resetpptposition", Properties.AutomationStrings.Automation_Action_ResetPptPosition, "Presentation");
             services.AddAction<RunActionGroupActionSettings>(RunActionGroupAction.ActionId, Properties.AutomationStrings.Automation_Action_RunActionGroup, "PlayCircleOutline");
+            services.AddAction<ScriptActionSettings>(ScriptAction.ActionId, Properties.AutomationStrings.Automation_Action_RunScript, "CodeBraces");
 
             // 5. 注册规则（对齐 ClassIsland 的 AddRule<TSettings>()）
             services.AddRule<ProcessRunningRuleSettings>("inkcanvas.processrunning", Properties.AutomationStrings.Automation_Rule_ProcessRunning, "ApplicationCogOutline");
@@ -117,6 +118,7 @@ namespace Ink_Canvas.WorkflowAutomation
             services.AddTransient<ResetDesktopPositionActionHandler>();
             services.AddTransient<ResetPPTPositionActionHandler>();
             services.AddTransient<RunActionGroupActionHandler>();
+            services.AddTransient<ScriptActionHandler>();
 
             // 7. 构建容器
             _serviceProvider = services.BuildServiceProvider();
@@ -140,6 +142,7 @@ namespace Ink_Canvas.WorkflowAutomation
             _serviceProvider.GetRequiredService<ResetDesktopPositionActionHandler>();
             _serviceProvider.GetRequiredService<ResetPPTPositionActionHandler>();
             _serviceProvider.GetRequiredService<RunActionGroupActionHandler>();
+            _serviceProvider.GetRequiredService<ScriptActionHandler>();
 
             // 10. 注册规则处理程序（对齐 ClassIsland 的 RegisterRuleHandler）
             RegisterRuleHandlers();

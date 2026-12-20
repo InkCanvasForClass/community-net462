@@ -709,4 +709,12 @@
   <data name="Automation_Action_RunActionGroup" xml:space="preserve">
     <value>执行动作组</value>
   </data>
+
+  <data name="Automation_Action_RunScript" xml:space="preserve">
+    <value>运行脚本</value>
+  </data>
+
+  <data name="Automation_Field_Script" xml:space="preserve">
+    <value>脚本</value>
+  </data>
 </root>

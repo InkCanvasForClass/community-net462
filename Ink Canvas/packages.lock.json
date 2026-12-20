@@ -92,6 +92,15 @@
           "iNKORE.UI.WPF": "1.2.8"
         }
       },
+      "Jint": {
+        "type": "Direct",
+        "requested": "[4.18.2, )",
+        "resolved": "4.18.2",
+        "contentHash": "ApG1uckFhwSYlVzIH0zjew6tR6qtk2eYkqkQ4iVksKakDzhTzydnPs3ai/3/Fit3o7keZtW7BIGjNJGzkQYM3Q==",
+        "dependencies": {
+          "Acornima": "1.9.1"
+        }
+      },
       "MdXaml": {
         "type": "Direct",
         "requested": "[1.27.0, )",
@@ -223,6 +232,15 @@
         "requested": "[2.9.0, )",
         "resolved": "2.9.0",
         "contentHash": "GLhd1tQAJeuVO1sj3Wm/dkg0GEVWxk+XGl6rdegMSMHenZuOaWQw4PifWDsjNEC1dtV1/C8JJfK0qfdkM+VIgA=="
+      },
+      "Acornima": {
+        "type": "Transitive",
+        "resolved": "1.9.1",
+        "contentHash": "8dzVWz1AMyCaHq1DRU+qjNGd6jZyc4BgUBhl0qqdG0y+C02f2JASQaobF+O6A9vrW2QZL5Kx2q6V/KP3Q2LU+A==",
+        "dependencies": {
+          "System.Memory": "4.5.5",
+          "System.Runtime.CompilerServices.Unsafe": "6.0.0"
+        }
       },
       "AForge": {
         "type": "Transitive",
@@ -408,7 +426,7 @@
       "inkcanvas.linkage.core": {
         "type": "Project",
         "dependencies": {
-          "InkCanvas.PPTAgent.Contracts": "[1.0.0, )",
+          "InkCanvas.PPTAgent.Contracts": "[0.1.0, )",
           "Microsoft.Office.Interop.PowerPoint": "[15.0.4420.1018, )",
           "MicrosoftOfficeCore": "[15.0.0, )",
           "Newtonsoft.Json": "[13.0.4, )"

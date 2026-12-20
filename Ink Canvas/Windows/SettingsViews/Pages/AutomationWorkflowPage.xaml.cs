@@ -691,6 +691,14 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
                     MinWidth = 180,
                     Padding = new Thickness(8, 4, 8, 4)
                 };
+                if (property.GetCustomAttribute<MultilineAttribute>() != null)
+                {
+                    textBox.MinWidth = 300;
+                    textBox.Height = 120;
+                    textBox.AcceptsReturn = true;
+                    textBox.TextWrapping = TextWrapping.Wrap;
+                    textBox.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                }
                 textBox.TextChanged += (_, _) =>
                 {
                     property.SetValue(settingsObject, textBox.Text);
@@ -870,6 +878,7 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
                 "IgnoreCase" => Properties.AutomationStrings.Automation_Field_IgnoreCase,
                 "Type" => Properties.AutomationStrings.Automation_Field_NotificationType,
                 "Message" => Properties.AutomationStrings.Automation_Field_NotificationContent,
+                "Script" => Properties.AutomationStrings.Automation_Field_Script,
                 "SavePath" => Properties.AutomationStrings.Automation_Field_SavePath,
                 "SaveAsXml" => Properties.AutomationStrings.Automation_Field_SaveAsXml,
                 "Fold" => Properties.AutomationStrings.Automation_Field_Fold,
