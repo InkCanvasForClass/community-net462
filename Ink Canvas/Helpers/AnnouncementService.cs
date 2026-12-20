@@ -22,7 +22,6 @@ namespace Ink_Canvas.Helpers
         private readonly Settings settings;
         private ClientWebSocket webSocket;
         private bool disposed;
-        private bool isRealtimePushUnavailable;
         private static readonly object HistorySyncRoot = new object();
         private static readonly List<AnnouncementCenterItem> AnnouncementHistory = new List<AnnouncementCenterItem>();
         private static readonly object NetworkLogSyncRoot = new object();
@@ -258,7 +257,6 @@ namespace Ink_Canvas.Helpers
                         {
                             await webSocket.ConnectAsync(new Uri(candidateUrl), cancellationToken);
                             connected = true;
-                            isRealtimePushUnavailable = false;
                             NotificationProviderRegistry.SetRunning(ProviderId, true, NotificationStrings.Provider_Running);
                             await ReceiveWebSocketMessagesAsync(webSocket, cancellationToken);
                         }
@@ -271,7 +269,6 @@ namespace Ink_Canvas.Helpers
                     catch (WebSocketException ex) when (IsWebSocketServerError(ex))
                     {
                         WriteThrottledNetworkLog("announcement-websocket", $"AnnouncementService WebSocket 服务端暂不可用，将继续重连并保留 HTTP 公告拉取通道: {ex.Message}");
-                        isRealtimePushUnavailable = true;
                         NotificationProviderRegistry.SetRunning(ProviderId, true, NotificationStrings.Provider_HttpOnly);
                     }
                     catch (Exception ex)
@@ -279,7 +276,6 @@ namespace Ink_Canvas.Helpers
                         if (ex is WebSocketException || ex is HttpRequestException || ex is SocketException || ex is TaskCanceledException)
                         {
                             WriteThrottledNetworkLog("announcement-websocket", $"AnnouncementService WebSocket 连接失败: {ex.Message}");
-                            isRealtimePushUnavailable = true;
                             NotificationProviderRegistry.SetRunning(ProviderId, true, NotificationStrings.Provider_HttpOnly);
                         }
                         else
