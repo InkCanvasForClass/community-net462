@@ -1479,6 +1479,7 @@ namespace Ink_Canvas
             loadPenCanvas();
             // 独立 chrome 分层窗口需在插件注入与设置加载前就绪并完成元素迁移。
             InitializeChromeWindows();
+            InlineDialogRoot.IsVisibleChanged += (s, args) => RefreshTransparentHitThroughState();
             // 工具栏插件化按钮先注入到容器，确保 LoadSettings 内部对 Cursor_Icon / Pen_Icon 等的访问非空。
             // Settings.Toolbar 此时尚为默认值（全部可见），与旧 XAML 行为一致。
             InitializeToolbarPlugins();

@@ -26,7 +26,6 @@ namespace Ink_Canvas.Windows
             WindowStartupLocation = WindowStartupLocation.Manual;
             ShowActivated = false;
             ShowInTaskbar = false;
-            Focusable = false;
             Left = -10000;
             Top = -10000;
             Width = 1;
@@ -65,10 +64,35 @@ namespace Ink_Canvas.Windows
             NativeWindowHelper.SetWindowLong(
                 _hwnd,
                 NativeWindowHelper.GWL_EXSTYLE,
-                exStyle | NativeWindowHelper.WS_EX_NOACTIVATE | WsExToolWindow);
+                exStyle | WsExToolWindow);
+            SyncNoActivateFromOwner();
 
             _hwndSource = HwndSource.FromHwnd(_hwnd);
             _hwndSource?.AddHook(ChromeWindowHook);
+        }
+
+        /// <summary>
+        /// 跟随主窗口的无焦点模式：主窗口可激活时 chrome 窗口也可激活，移入的控件才能拿到键盘焦点；
+        /// 主窗口无焦点时 chrome 同样不抢焦点。
+        /// </summary>
+        internal void SyncNoActivateFromOwner()
+        {
+            if (_hwnd == IntPtr.Zero) return;
+
+            var ownerHwnd = new WindowInteropHelper(OwnerWindow).Handle;
+            if (ownerHwnd == IntPtr.Zero) return;
+
+            bool noActivate = SettingsViews.Helpers.WindowSettingsHelper.IsTemporarilyDisablingNoFocusMode
+                || (NativeWindowHelper.GetWindowLong(ownerHwnd, NativeWindowHelper.GWL_EXSTYLE)
+                    & NativeWindowHelper.WS_EX_NOACTIVATE) != 0;
+            int exStyle = NativeWindowHelper.GetWindowLong(_hwnd, NativeWindowHelper.GWL_EXSTYLE);
+            int target = noActivate
+                ? exStyle | NativeWindowHelper.WS_EX_NOACTIVATE
+                : exStyle & ~NativeWindowHelper.WS_EX_NOACTIVATE;
+            if (target != exStyle)
+            {
+                NativeWindowHelper.SetWindowLong(_hwnd, NativeWindowHelper.GWL_EXSTYLE, target);
+            }
         }
 
         private IntPtr ChromeWindowHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -93,6 +117,7 @@ namespace Ink_Canvas.Windows
             if (Owner != OwnerWindow) Owner = OwnerWindow;
             if (Topmost != OwnerWindow.Topmost) Topmost = OwnerWindow.Topmost;
             if (Visibility != Visibility.Visible) Show();
+            SyncNoActivateFromOwner();
             SyncToOwnerBounds();
             EnsureAboveOwner();
         }
@@ -143,11 +168,27 @@ namespace Ink_Canvas.Windows
             if (Topmost != OwnerWindow.Topmost) Topmost = OwnerWindow.Topmost;
 
             var settingsHwnd = OwnerWindow.GetSettingsWindowZOrderAnchor();
-            var hwndInsertAfter = settingsHwnd != IntPtr.Zero
-                ? settingsHwnd
-                : OwnerWindow.Topmost
-                    ? NativeWindowHelper.HWND_TOPMOST
-                    : FindWindowAboveOwnerNonTopmost(ownerHwnd);
+            IntPtr hwndInsertAfter;
+            if (settingsHwnd != IntPtr.Zero)
+            {
+                hwndInsertAfter = settingsHwnd;
+            }
+            else
+            {
+                // 统一插到主窗口紧邻上方窗口的下面（紧贴主窗口上方）。
+                // 置顶模式下这样也会自然落在已打开弹层（PopupManager 将其置于主窗口上方）的下面，
+                // 不会用 HWND_TOPMOST 盖住弹层。
+                bool ownerTopmost = OwnerWindow.Topmost;
+                var above = GetWindow(ownerHwnd, GwHwndPrev);
+                bool aboveMatchesBand = above != IntPtr.Zero
+                    && ((NativeWindowHelper.GetWindowLong(above, NativeWindowHelper.GWL_EXSTYLE)
+                        & NativeWindowHelper.WS_EX_TOPMOST) != 0) == ownerTopmost;
+                hwndInsertAfter = aboveMatchesBand
+                    ? above
+                    : ownerTopmost
+                        ? NativeWindowHelper.HWND_TOPMOST
+                        : IntPtr.Zero;
+            }
 
             NativeWindowHelper.SetWindowPos(
                 hwnd,
@@ -155,22 +196,6 @@ namespace Ink_Canvas.Windows
                 0, 0, 0, 0,
                 NativeWindowHelper.SWP_NOSIZE | NativeWindowHelper.SWP_NOMOVE
                 | NativeWindowHelper.SWP_NOACTIVATE | NativeWindowHelper.SWP_NOOWNERZORDER);
-        }
-
-        private static IntPtr FindWindowAboveOwnerNonTopmost(IntPtr ownerHwnd)
-        {
-            var above = GetWindow(ownerHwnd, GwHwndPrev);
-            if (above != IntPtr.Zero
-                && (NativeWindowHelper.GetWindowLong(above, NativeWindowHelper.GWL_EXSTYLE)
-                    & NativeWindowHelper.WS_EX_TOPMOST) == 0)
-            {
-                // hWndInsertAfter 指定的窗口会排在当前位置之前（更高）；插到主窗口紧邻的上方窗口之下，
-                // 即紧贴主窗口之上，同时不越过其它应用窗口。
-                return above;
-            }
-
-            // 主窗口已经是非置顶层最前，直接放到非置顶层顶部(0 = HWND_TOP)。
-            return IntPtr.Zero;
         }
 
         [StructLayout(LayoutKind.Sequential)]

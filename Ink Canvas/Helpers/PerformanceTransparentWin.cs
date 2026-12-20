@@ -1,13 +1,16 @@
 using Ink_Canvas.Windows.SettingsViews.Helpers;
 using iNKORE.UI.WPF.Modern.Controls;
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
+using System.Windows.Threading;
 
 namespace Ink_Canvas.Helpers
 {
@@ -30,8 +33,17 @@ namespace Ink_Canvas.Helpers
         private LowLevelMouseProc _mouseHookProc;
         private bool _cursorOverContent;
         private bool _mouseButtonDown;
+        private readonly HashSet<int> _activeTouchIds = new HashSet<int>();
+        private readonly HashSet<int> _activeStylusIds = new HashSet<int>();
+        private DispatcherTimer _hitThroughTimer;
+        private bool HasActiveContact => _mouseButtonDown || _activeTouchIds.Count > 0 || _activeStylusIds.Count > 0;
 
         protected virtual bool UseCursorAwareHitThrough => false;
+
+        /// <summary>
+        /// 有模态遮罩（ContentDialog / 内联确认框）时整窗必须保持可点击，不能被 WS_EX_TRANSPARENT 穿透。
+        /// </summary>
+        protected virtual bool HasBlockingOverlay() => ContentDialog.GetOpenDialog(this) != null;
 
         public bool IsUsingWindowChromeRendering => _useWindowChromeRendering && _dwmEnabled && _isWindows8OrGreater && _glassEnabled;
 
@@ -67,6 +79,17 @@ namespace Ink_Canvas.Helpers
             }
 
             SourceInitialized += PerformanceTransparentWin_SourceInitialized;
+
+            // 触摸/笔在窗口可命中时同步穿透状态，并跟踪接触期间不恢复穿透，避免拖动中途被切走；
+            // 窗口已处于穿透态时事件不会到达这里，由低级鼠标钩子与定时轮询兜底。
+            PreviewStylusDown += (s, e) => BeginStylusContact(e);
+            PreviewStylusMove += (s, e) => HandleStylusMove(e);
+            PreviewStylusUp += (s, e) => EndStylusContact(e);
+            LostStylusCapture += (s, e) => EndStylusContact(e);
+            PreviewTouchDown += (s, e) => BeginTouchContact(e);
+            PreviewTouchMove += (s, e) => HandleTouchMove(e);
+            PreviewTouchUp += (s, e) => EndTouchContact(e);
+            LostTouchCapture += (s, e) => EndTouchContact(e);
 
             LogHelper.WriteLogToFile(
                 $"窗口渲染路径: {(IsUsingWindowChromeRendering ? "WindowChrome(DWM, GPU合成)" : "AllowsTransparency(软件合成回退)")}, " +
@@ -115,6 +138,7 @@ namespace Ink_Canvas.Helpers
             if (_transparentHitThrough)
             {
                 EnsureMouseHook(true);
+                EnsureHitThroughTimer(true);
                 UpdateCursorAwareHitThrough(true);
             }
         }
@@ -133,7 +157,7 @@ namespace Ink_Canvas.Helpers
             }
 
             if (msg == (int)WindowMessage.NcHitTest && _transparentHitThrough
-                && ContentDialog.GetOpenDialog(this) == null)
+                && !HasBlockingOverlay())
             {
                 var point = PointFromScreen(GetPointFromLParam(lParam));
                 if (!ShouldHandleWindowChromeHitTest(point))
@@ -153,6 +177,7 @@ namespace Ink_Canvas.Helpers
             if (UseCursorAwareHitThrough)
             {
                 EnsureMouseHook(true);
+                EnsureHitThroughTimer(true);
                 UpdateCursorAwareHitThrough(true);
             }
             ApplyHitThroughExStyle();
@@ -163,7 +188,10 @@ namespace Ink_Canvas.Helpers
             if (_transparencyCleanedUp) return;
             _transparentHitThrough = false;
             _cursorOverContent = false;
+            _activeTouchIds.Clear();
+            _activeStylusIds.Clear();
             EnsureMouseHook(false);
+            EnsureHitThroughTimer(false);
             ApplyHitThroughExStyle();
         }
 
@@ -173,8 +201,11 @@ namespace Ink_Canvas.Helpers
             _transparencyCleanedUp = true;
             _transparentHitThrough = false;
             _cursorOverContent = false;
+            _activeTouchIds.Clear();
+            _activeStylusIds.Clear();
             _hwnd = IntPtr.Zero;
             ReleaseMouseHook();
+            EnsureHitThroughTimer(false);
         }
 
         protected override void OnClosed(EventArgs e)
@@ -202,6 +233,7 @@ namespace Ink_Canvas.Helpers
             {
                 long exStyle = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
                 bool wantTransparent = _transparentHitThrough
+                    && !HasBlockingOverlay()
                     && !(UseCursorAwareHitThrough && _cursorOverContent);
                 long target = wantTransparent
                     ? exStyle | WsExTransparent
@@ -309,6 +341,82 @@ namespace Ink_Canvas.Helpers
             }
         }
 
+        private void EnsureHitThroughTimer(bool enable)
+        {
+            if (!enable)
+            {
+                _hitThroughTimer?.Stop();
+                _hitThroughTimer = null;
+                return;
+            }
+            if (_transparencyCleanedUp || !UseCursorAwareHitThrough) return;
+            if (_hitThroughTimer != null) return;
+
+            _hitThroughTimer = new DispatcherTimer(DispatcherPriority.Input)
+            {
+                Interval = TimeSpan.FromMilliseconds(50)
+            };
+            _hitThroughTimer.Tick += (s, e) =>
+            {
+                if (!_transparentHitThrough || !IsVisible || HasActiveContact) return;
+                UpdateCursorAwareHitThrough(false);
+            };
+            _hitThroughTimer.Start();
+        }
+
+        public void RefreshTransparentHitThroughState()
+        {
+            if (_transparencyCleanedUp || !_transparentHitThrough || !UseCursorAwareHitThrough) return;
+            UpdateCursorAwareHitThrough(true);
+        }
+
+        private void BeginStylusContact(StylusEventArgs e)
+        {
+            if (_transparencyCleanedUp || !_transparentHitThrough) return;
+            _activeStylusIds.Add(e.StylusDevice?.Id ?? 0);
+            SetCursorOverContent(true, false);
+        }
+
+        private void EndStylusContact(StylusEventArgs e)
+        {
+            if (!_activeStylusIds.Remove(e.StylusDevice?.Id ?? 0)) return;
+            if (!HasActiveContact) UpdateCursorAwareHitThrough(false);
+        }
+
+        private void HandleStylusMove(StylusEventArgs e)
+        {
+            UpdateHitThroughFromLocalPoint(e.GetPosition(this));
+        }
+
+        private void BeginTouchContact(TouchEventArgs e)
+        {
+            if (_transparencyCleanedUp || !_transparentHitThrough) return;
+            _activeTouchIds.Add(e.TouchDevice.Id);
+            SetCursorOverContent(true, false);
+        }
+
+        private void EndTouchContact(TouchEventArgs e)
+        {
+            if (!_activeTouchIds.Remove(e.TouchDevice.Id)) return;
+            if (!HasActiveContact) UpdateCursorAwareHitThrough(false);
+        }
+
+        private void HandleTouchMove(TouchEventArgs e)
+        {
+            UpdateHitThroughFromLocalPoint(e.GetTouchPoint(this).Position);
+        }
+
+        private void UpdateHitThroughFromLocalPoint(Point windowPoint)
+        {
+            if (_transparencyCleanedUp || !_transparentHitThrough || !UseCursorAwareHitThrough || HasActiveContact) return;
+
+            bool overContent = HasBlockingOverlay()
+                || (windowPoint.X >= 0 && windowPoint.Y >= 0
+                    && windowPoint.X <= ActualWidth && windowPoint.Y <= ActualHeight
+                    && ShouldHandleWindowChromeHitTest(windowPoint));
+            SetCursorOverContent(overContent, force: false);
+        }
+
         private void UpdateCursorAwareHitThrough(bool force, Point? screenPoint = null)
         {
             if (_transparencyCleanedUp || !UseCursorAwareHitThrough || !IsLoaded || _hwnd == IntPtr.Zero) return;
@@ -318,10 +426,15 @@ namespace Ink_Canvas.Helpers
             try { windowPoint = PointFromScreen(screen); }
             catch { return; }
 
-            bool overContent = windowPoint.X >= 0 && windowPoint.Y >= 0
-                && windowPoint.X <= ActualWidth && windowPoint.Y <= ActualHeight
-                && ShouldHandleWindowChromeHitTest(windowPoint);
+            bool overContent = HasBlockingOverlay()
+                || (windowPoint.X >= 0 && windowPoint.Y >= 0
+                    && windowPoint.X <= ActualWidth && windowPoint.Y <= ActualHeight
+                    && ShouldHandleWindowChromeHitTest(windowPoint));
+            SetCursorOverContent(overContent, force);
+        }
 
+        private void SetCursorOverContent(bool overContent, bool force)
+        {
             if (overContent != _cursorOverContent)
             {
                 _cursorOverContent = overContent;

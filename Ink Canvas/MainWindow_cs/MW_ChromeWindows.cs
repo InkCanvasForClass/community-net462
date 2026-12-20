@@ -235,6 +235,16 @@ namespace Ink_Canvas
             }
         }
 
+        internal void SyncChromeWindowsNoActivate()
+        {
+            if (!_chromeWindowsInitialized || _chromeWindowsDisposed) return;
+
+            foreach (var window in GetChromeWindows())
+            {
+                window?.SyncNoActivateFromOwner();
+            }
+        }
+
         private ChromeWindowBase[] GetChromeWindows()
         {
             return new ChromeWindowBase[]

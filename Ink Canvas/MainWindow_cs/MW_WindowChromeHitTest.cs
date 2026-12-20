@@ -216,6 +216,11 @@ namespace Ink_Canvas
 
         protected override bool UseCursorAwareHitThrough => true;
 
+        protected override bool HasBlockingOverlay()
+        {
+            return base.HasBlockingOverlay() || InlineDialogRoot?.IsVisible == true;
+        }
+
         protected override bool ShouldHandleWindowChromeHitTest(Point windowPoint)
         {
             return ContainsPoint(ViewboxBlackboardLeftSide, windowPoint)

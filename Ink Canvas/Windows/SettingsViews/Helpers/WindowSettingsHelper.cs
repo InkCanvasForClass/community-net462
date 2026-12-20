@@ -170,6 +170,8 @@ namespace Ink_Canvas.Windows.SettingsViews.Helpers
                 NativeWindowHelper.SetWindowLong(hwnd, NativeWindowHelper.GWL_EXSTYLE, exStyle & ~NativeWindowHelper.WS_EX_NOACTIVATE);
                 UninstallKeyboardHook();
             }
+
+            (window as Ink_Canvas.MainWindow)?.SyncChromeWindowsNoActivate();
         }
 
         public static void SetWindowMode(Window window)
