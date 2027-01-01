@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InkCanvas</title>
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; margin: 1rem; color-scheme: light dark; }
+    input[type=password] { display: block; width: 100%; box-sizing: border-box; padding: .4rem; }
+    button { font: inherit; padding: .3rem 1rem; }
+  </style>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <script defer src="taskpane.js"></script>
+</head>
+<body>
+  <form id="pair">
+    <label><span id="prompt"></span><input id="code" type="password" autocomplete="off" required maxlength="32"></label>
+    <p id="notice"></p>
+    <p><label><input type="checkbox" id="pages"> <span id="experimental"></span></label></p>
+    <button id="action" disabled>…</button>
+  </form>
+  <p role="status" id="status"></p>
+</body>
+</html>

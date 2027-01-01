@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="TaskPaneApp">
+  <Id>41aa98fa-e64d-4f55-865c-1fc94d064eb2</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>InkCanvas.Linkage.Sample</ProviderName>
+  <DefaultLocale>zh-CN</DefaultLocale>
+  <DisplayName DefaultValue="InkCanvas 联动示例">
+    <Override Locale="en-US" Value="InkCanvas linkage sample" />
+    <Override Locale="zh-TW" Value="InkCanvas 連動範例" />
+  </DisplayName>
+  <Description DefaultValue="将 PowerPoint 阅读和放映视图连接到本机联动程序。">
+    <Override Locale="en-US" Value="Connect PowerPoint reading and slide show views to the local bridge." />
+    <Override Locale="zh-TW" Value="將 PowerPoint 閱讀和放映檢視連接至本機連動程式。" />
+  </Description>
+  <Hosts><Host Name="Presentation" /></Hosts>
+  <DefaultSettings><SourceLocation DefaultValue="https://localhost:43127/taskpane.html" /></DefaultSettings>
+  <Permissions>ReadDocument</Permissions>
+</OfficeApp>
