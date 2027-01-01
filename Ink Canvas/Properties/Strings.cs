@@ -48,6 +48,7 @@ namespace Ink_Canvas.Properties
             dict["About_TotalUsageLabel"] = ("AboutStrings", "TotalUsageLabel");
             dict["About_UpdatePriorityLabel"] = ("AboutStrings", "UpdatePriorityLabel");
             dict["About_UsageFrequencyLabel"] = ("AboutStrings", "UsageFrequencyLabel");
+            dict["About_DeviceInfo_ReferenceOnly"] = ("AboutStrings", "DeviceInfo_ReferenceOnly");
             dict["About_VersionLabel"] = ("AboutStrings", "VersionLabel");
             dict["Advanced_AvoidFullScreenHelper"] = ("AdvancedStrings", "AvoidFullScreenHelper");
             dict["Advanced_AvoidFullScreenHelperHint"] = ("AdvancedStrings", "AvoidFullScreenHelperHint");

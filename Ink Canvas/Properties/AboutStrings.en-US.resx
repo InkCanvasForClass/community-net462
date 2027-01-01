@@ -108,6 +108,9 @@
   <data name="UsageFrequencyLabel" xml:space="preserve">
     <value>Usage frequency:</value>
   </data>
+  <data name="DeviceInfo_ReferenceOnly" xml:space="preserve">
+    <value>Usage frequency and update priority are for reference only and do not affect update delivery</value>
+  </data>
   <data name="VersionLabel" xml:space="preserve">
     <value>Version:</value>
   </data>

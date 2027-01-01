@@ -27,7 +27,7 @@ namespace Ink_Canvas.Windows.SettingsViews.Pages
         // 视为核心文件的扩展名(位于应用根目录下)
         private static readonly string[] CoreFileExtensions =
         {
-            ".exe", ".dll", ".json", ".enc", ".dat", ".config", ".pdb",
+            ".exe", ".dll", ".json", ".dat", ".config", ".pdb",
             ".xml", ".manifest", ".runtimeconfig.json", ".deps.json"
         };
 

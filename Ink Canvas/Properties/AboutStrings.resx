@@ -108,6 +108,9 @@
   <data name="UsageFrequencyLabel" xml:space="preserve">
     <value>使用频率：</value>
   </data>
+  <data name="DeviceInfo_ReferenceOnly" xml:space="preserve">
+    <value>使用频率与更新优先级仅供参考，不影响更新推送</value>
+  </data>
   <data name="VersionLabel" xml:space="preserve">
     <value>版本：</value>
   </data>

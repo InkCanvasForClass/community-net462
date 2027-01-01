@@ -18,8 +18,10 @@ namespace Ink_Canvas.Helpers
     {
         // 文件路径策略
         private static readonly string DeviceIdFilePath = Path.Combine(App.RootPath, "device_id.dat");
-        private static readonly string UsageStatsFilePath = Path.Combine(App.RootPath, "usage_stats.enc");
-        private static readonly string UsageStatsBackupPath = Path.Combine(App.RootPath, "Saves", "usage_stats_backup.enc");
+        private static readonly string UsageStatsFilePath = Path.Combine(App.RootPath, "usage_stats.json");
+        private static readonly string UsageStatsBackupPath = Path.Combine(App.RootPath, "Saves", "usage_stats_backup.json");
+        private static readonly string LegacyUsageStatsFilePath = Path.Combine(App.RootPath, "usage_stats.enc");
+        private static readonly string LegacyUsageStatsBackupPath = Path.Combine(App.RootPath, "Saves", "usage_stats_backup.enc");
 
         private static readonly Lazy<string> deviceIdLazy = new Lazy<string>(() =>
         {
@@ -999,22 +1001,31 @@ namespace Ink_Canvas.Helpers
 
 
         /// <summary>
-        /// 从文件加载使用统计（解密）
+        /// 从文件加载使用统计
         /// </summary>
         private static UsageStats LoadUsageStatsFromFile(string filePath)
         {
             try
             {
+                if (!File.Exists(filePath))
+                {
+                    string legacyPath = filePath == UsageStatsFilePath
+                        ? LegacyUsageStatsFilePath
+                        : filePath == UsageStatsBackupPath ? LegacyUsageStatsBackupPath : null;
+                    if (legacyPath != null && File.Exists(legacyPath))
+                    {
+                        MigrateLegacyEncryptedFile(legacyPath, filePath);
+                    }
+                }
+
                 if (File.Exists(filePath))
                 {
-                    // 尝试解密文件
-                    var stats = LoadUsageStatsFromEncryptedFile(filePath);
-                    if (stats != null)
+                    string json = File.ReadAllText(filePath);
+                    var stats = JsonConvert.DeserializeObject<UsageStats>(json);
+                    if (stats != null && !string.IsNullOrEmpty(stats.DeviceId))
                     {
                         return stats;
                     }
-
-
                 }
             }
             catch (Exception ex)
@@ -1025,63 +1036,62 @@ namespace Ink_Canvas.Helpers
         }
 
         /// <summary>
-        /// 从加密文件加载使用统计
+        /// 将旧版加密使用统计迁移为明文 JSON
         /// </summary>
-        private static UsageStats LoadUsageStatsFromEncryptedFile(string filePath)
+        private static void MigrateLegacyEncryptedFile(string legacyPath, string targetPath)
         {
             try
             {
-                if (File.Exists(filePath))
+                byte[] encryptedData = File.ReadAllBytes(legacyPath);
+                if (encryptedData.Length < 32)
                 {
-                    byte[] encryptedData = File.ReadAllBytes(filePath);
+                    LogHelper.WriteLogToFile($"DeviceIdentifier | 旧版加密文件格式错误: {legacyPath}", LogHelper.LogType.Error);
+                    return;
+                }
 
-                    if (encryptedData.Length < 32) // SHA256校验和长度为32字节
+                byte[] checksum = new byte[32];
+                byte[] data = new byte[encryptedData.Length - 32];
+                Array.Copy(encryptedData, 0, checksum, 0, 32);
+                Array.Copy(encryptedData, 32, data, 0, data.Length);
+
+                using (var sha256 = SHA256.Create())
+                {
+                    byte[] keyBytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(DeviceId + "ICC_Usage_Stats_Salt"));
+                    byte[] decryptedData = new byte[data.Length];
+                    for (int i = 0; i < data.Length; i++)
                     {
-                        LogHelper.WriteLogToFile($"DeviceIdentifier | 加密文件格式错误: {filePath}", LogHelper.LogType.Error);
-                        return null;
+                        decryptedData[i] = (byte)(data[i] ^ keyBytes[i % keyBytes.Length]);
                     }
 
-                    // 提取校验和和加密数据
-                    byte[] checksum = new byte[32];
-                    byte[] data = new byte[encryptedData.Length - 32];
-                    Array.Copy(encryptedData, 0, checksum, 0, 32);
-                    Array.Copy(encryptedData, 32, data, 0, data.Length);
-
-                    // 使用SHA256生成解密密钥
-                    using (var sha256 = SHA256.Create())
+                    if (!checksum.SequenceEqual(sha256.ComputeHash(decryptedData)))
                     {
-                        byte[] keyBytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(DeviceId + "ICC_Usage_Stats_Salt"));
-
-                        // XOR解密
-                        byte[] decryptedData = new byte[data.Length];
-                        for (int i = 0; i < data.Length; i++)
-                        {
-                            decryptedData[i] = (byte)(data[i] ^ keyBytes[i % keyBytes.Length]);
-                        }
-
-                        // 验证校验
-                        byte[] computedChecksum = sha256.ComputeHash(decryptedData);
-                        if (!checksum.SequenceEqual(computedChecksum))
-                        {
-                            LogHelper.WriteLogToFile($"DeviceIdentifier | 加密文件校验和验证失败: {filePath}", LogHelper.LogType.Error);
-                            return null;
-                        }
-
-                        string json = Encoding.UTF8.GetString(decryptedData);
-                        var stats = JsonConvert.DeserializeObject<UsageStats>(json);
-                        if (stats != null && !string.IsNullOrEmpty(stats.DeviceId))
-                        {
-                            LogHelper.WriteLogToFile($"DeviceIdentifier | 从加密文件成功加载使用统计: {filePath}");
-                            return stats;
-                        }
+                        LogHelper.WriteLogToFile($"DeviceIdentifier | 旧版加密文件校验和验证失败: {legacyPath}", LogHelper.LogType.Error);
+                        return;
                     }
+
+                    string json = Encoding.UTF8.GetString(decryptedData);
+                    var stats = JsonConvert.DeserializeObject<UsageStats>(json);
+                    if (stats == null || string.IsNullOrEmpty(stats.DeviceId))
+                    {
+                        LogHelper.WriteLogToFile($"DeviceIdentifier | 旧版加密文件内容无效: {legacyPath}", LogHelper.LogType.Error);
+                        return;
+                    }
+
+                    var directory = Path.GetDirectoryName(targetPath);
+                    if (!Directory.Exists(directory))
+                    {
+                        ProcessProtectionManager.WithWriteAccess(directory, () => Directory.CreateDirectory(directory));
+                    }
+
+                    ProcessProtectionManager.WithWriteAccess(targetPath, () => File.WriteAllText(targetPath, json));
+                    ProcessProtectionManager.WithWriteAccess(legacyPath, () => File.Delete(legacyPath));
+                    LogHelper.WriteLogToFile($"DeviceIdentifier | 已将旧版加密使用统计迁移为: {targetPath}");
                 }
             }
             catch (Exception ex)
             {
-                LogHelper.WriteLogToFile($"DeviceIdentifier | 从加密文件加载使用统计失败 ({filePath}): {ex.Message}", LogHelper.LogType.Error);
+                LogHelper.WriteLogToFile($"DeviceIdentifier | 迁移旧版加密使用统计失败 ({legacyPath}): {ex.Message}", LogHelper.LogType.Error);
             }
-            return null;
         }
 
 
@@ -1100,30 +1110,24 @@ namespace Ink_Canvas.Helpers
                 }
 
                 string json = JsonConvert.SerializeObject(stats, Formatting.Indented);
-                byte[] data = Encoding.UTF8.GetBytes(json);
+                ProcessProtectionManager.WithWriteAccess(filePath, () => File.WriteAllText(filePath, json));
 
-                // 使用SHA256生成加密密钥（基于设备ID）
-                using (var sha256 = SHA256.Create())
+                string legacyPath = filePath == UsageStatsFilePath
+                    ? LegacyUsageStatsFilePath
+                    : filePath == UsageStatsBackupPath ? LegacyUsageStatsBackupPath : null;
+                if (legacyPath != null && File.Exists(legacyPath))
                 {
-                    byte[] keyBytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(DeviceId + "ICC_Usage_Stats_Salt"));
-
-                    // 简单的XOR加密
-                    byte[] encryptedData = new byte[data.Length];
-                    for (int i = 0; i < data.Length; i++)
+                    try
                     {
-                        encryptedData[i] = (byte)(data[i] ^ keyBytes[i % keyBytes.Length]);
+                        ProcessProtectionManager.WithWriteAccess(legacyPath, () => File.Delete(legacyPath));
                     }
-
-                    // 添加SHA256校验和
-                    byte[] checksum = sha256.ComputeHash(data);
-                    byte[] finalData = new byte[checksum.Length + encryptedData.Length];
-                    checksum.CopyTo(finalData, 0);
-                    encryptedData.CopyTo(finalData, checksum.Length);
-
-                    ProcessProtectionManager.WithWriteAccess(filePath, () => File.WriteAllBytes(filePath, finalData));
-
-                    LogHelper.WriteLogToFile($"DeviceIdentifier | 加密使用统计已保存到: {filePath}");
+                    catch (Exception ex)
+                    {
+                        LogHelper.WriteLogToFile($"DeviceIdentifier | 删除旧版加密文件失败 ({legacyPath}): {ex.Message}", LogHelper.LogType.Warning);
+                    }
                 }
+
+                LogHelper.WriteLogToFile($"DeviceIdentifier | 使用统计已保存到: {filePath}");
             }
             catch (Exception ex)
             {
@@ -1287,331 +1291,6 @@ namespace Ink_Canvas.Helpers
                 return "获取文件状态失败";
             }
         }
-
-
-        /// <summary>
-        /// 根据优先级决定是否应该推送更新（仅适用于自动更新，版本修复功能不受影响）
-        /// </summary>
-        /// <param name="updateVersion">更新版本号</param>
-        /// <param name="releaseTime">新版本发布时间</param>
-        /// <param name="isAutoUpdate">是否为自动更新检查（默认true，false表示版本修复）</param>
-        /// <param name="currentVersionReleaseTime">当前版本发布时间</param>
-        /// <returns>是否应该推送更新</returns>
-        public static bool ShouldPushUpdate(string updateVersion, DateTime releaseTime, bool isAutoUpdate = true, DateTime? currentVersionReleaseTime = null, string localVersion = null)
-        {
-            try
-            {
-                // 判断更新类型（基于版本号）
-                var updateType = DetermineUpdateType(updateVersion);
-
-                // 如果不是自动更新（即版本修复），则应用不同的策略
-                if (!isAutoUpdate)
-                {
-                    LogHelper.WriteLogToFile($"DeviceIdentifier | 版本修复 - 版本: {updateVersion}, 类型: {updateType}, 结果: 允许");
-                    return true;
-                }
-
-                var priority = GetUpdatePriority();
-                var frequency = GetUsageFrequency();
-                var stats = LoadUsageStats();
-
-                // 计算版本间的时间差
-                double daysBetweenVersions;
-                if (currentVersionReleaseTime.HasValue)
-                {
-                    // 使用当前版本发布时间与新版本发布时间的差异
-                    daysBetweenVersions = (releaseTime - currentVersionReleaseTime.Value).TotalDays;
-                }
-                else
-                {
-                    // 如果没有当前版本发布时间，回退到使用新版本发布时间到现在的天数
-                    daysBetweenVersions = (DateTime.Now - releaseTime).TotalDays;
-                }
-
-                // 当无法获取版本发布时间时，判断版本号差异
-                if (!currentVersionReleaseTime.HasValue && !string.IsNullOrEmpty(localVersion))
-                {
-                    int versionDiff = CalculateVersionGenerationDifference(localVersion, updateVersion);
-                    LogHelper.WriteLogToFile($"DeviceIdentifier | 无法获取版本发布时间，使用版本号差异判断 - 本地版本: {localVersion}, 远程版本: {updateVersion}, 代数差异: {versionDiff}");
-
-                    if (versionDiff <= 0)
-                    {
-                        LogHelper.WriteLogToFile($"DeviceIdentifier | 版本号代数差异({versionDiff})<=0，可能是相同版本或降级，暂不更新");
-                        return false;
-                    }
-
-                    // 当代数差异较大（>=3）时直接放行，避免被分级策略卡住
-                    if (versionDiff >= 3)
-                    {
-                        LogHelper.WriteLogToFile($"DeviceIdentifier | 版本号代数差异({versionDiff})>=3，跳过分级策略直接推送");
-                        return true;
-                    }
-
-                    LogHelper.WriteLogToFile($"DeviceIdentifier | 版本号代数差异({versionDiff})>=1，进入分级策略判断");
-                }
-
-                // 计算最近活跃度（最后一次使用距今的天数）
-                var daysSinceLastUse = (DateTime.Now - stats.LastLaunchTime).TotalDays;
-
-                // 综合判断逻辑（仅适用于自动更新）
-                var shouldPush = ShouldPushUpdateComprehensive(priority, frequency, daysBetweenVersions, daysSinceLastUse, stats, updateType);
-
-                LogHelper.WriteLogToFile($"DeviceIdentifier | 自动更新推送判断 - 版本: {updateVersion}, 类型: {updateType}, " +
-                                       $"优先级: {priority}, 频率: {frequency}, 版本间隔: {daysBetweenVersions:F1}天, " +
-                                       $"最后使用: {daysSinceLastUse:F1}天前, 结果: {shouldPush}");
-
-                return shouldPush;
-            }
-            catch (Exception ex)
-            {
-                LogHelper.WriteLogToFile($"DeviceIdentifier | 判断是否推送更新失败: {ex.Message}", LogHelper.LogType.Error);
-                return true; // 出错时默认推送
-            }
-        }
-
-        /// <summary>
-        /// 更新类型枚举
-        /// </summary>
-        private enum UpdateType
-        {
-            Major,      // 主版本更新 (x.0.0)
-            Minor,      // 次版本更新 (x.y.0)
-            Patch,      // 补丁更新 (x.y.z)
-            Hotfix,     // 热修复更新
-            Unknown     // 未知类型
-        }
-
-        /// <summary>
-        /// 根据版本号判断更新类型
-        /// </summary>
-        private static UpdateType DetermineUpdateType(string version)
-        {
-            if (string.IsNullOrEmpty(version)) return UpdateType.Unknown;
-
-            try
-            {
-                // 移除可能的前缀（如 "v"）
-                var cleanVersion = version.TrimStart('v', 'V');
-
-                // 检查是否包含热修复标识
-                if (cleanVersion.ToLower().Contains("hotfix") || cleanVersion.ToLower().Contains("fix"))
-                {
-                    return UpdateType.Hotfix;
-                }
-
-                // 解析版本号
-                var parts = cleanVersion.Split('.');
-                if (parts.Length >= 3)
-                {
-                    if (int.TryParse(parts[1], out int minor) && int.TryParse(parts[2], out int patch))
-                    {
-                        if (minor == 0 && patch == 0) return UpdateType.Major;
-                        if (patch == 0) return UpdateType.Minor;
-                        return UpdateType.Patch;
-                    }
-                }
-
-                return UpdateType.Unknown;
-            }
-            catch
-            {
-                return UpdateType.Unknown;
-            }
-        }
-
-        /// <summary>
-        /// 综合时间和使用频率的自动更新推送判断逻辑（不影响版本修复）
-        /// </summary>
-        /// <param name="priority">用户更新优先级</param>
-        /// <param name="frequency">用户使用频率</param>
-        /// <param name="daysBetweenVersions">当前版本与新版本之间的天数差异</param>
-        /// <param name="daysSinceLastUse">距离最后使用的天数</param>
-        /// <param name="stats">使用统计数据</param>
-        /// <param name="updateType">更新类型</param>
-        /// <returns>是否应该推送更新</returns>
-        private static bool ShouldPushUpdateComprehensive(UpdatePriority priority, UsageFrequency frequency,
-            double daysBetweenVersions, double daysSinceLastUse, UsageStats stats, UpdateType updateType)
-        {
-            // 考虑用户的总体使用模式
-            var isHeavyUser = stats.TotalUsageSeconds > 3000; // 超过50小时的重度用户
-            var isFrequentUser = stats.LaunchCount > 100; // 启动超过100次的频繁用户
-
-            // 根据更新类型调整推送策略
-            var urgencyMultiplier = GetUpdateUrgencyMultiplier(updateType);
-
-            // 如果用户长时间未使用（超过30天），降低推送优先级
-            if (daysSinceLastUse > 30)
-            {
-                // 热修复和重要更新优先推送
-                if (updateType == UpdateType.Hotfix)
-                {
-                    return daysBetweenVersions >= 1; // 热修复版本间隔1天后推送
-                }
-
-                // 但如果是重度用户，仍然要适当推送
-                var baseDelay = isHeavyUser ? 7 : 14;
-                return daysBetweenVersions >= (baseDelay / urgencyMultiplier);
-            }
-
-            // 如果用户最近很活跃（3天内使用过）
-            if (daysSinceLastUse <= 3)
-            {
-                // 热修复立即推送给活跃用户
-                if (updateType == UpdateType.Hotfix)
-                {
-                    return true;
-                }
-
-                // 结合使用频率和优先级判断
-                if (frequency == UsageFrequency.High || isHeavyUser)
-                {
-                    return daysBetweenVersions >= Math.Max(0, 1 / urgencyMultiplier); // 高频用户优先推送
-                }
-
-                switch (priority)
-                {
-                    case UpdatePriority.High:
-                        return daysBetweenVersions >= Math.Max(0, 1 / urgencyMultiplier);
-
-                    case UpdatePriority.Medium:
-                        return daysBetweenVersions >= Math.Max(1, 2 / urgencyMultiplier);
-
-                    case UpdatePriority.Low:
-                        return daysBetweenVersions >= Math.Max(2, 3 / urgencyMultiplier);
-                }
-            }
-
-            // 中等活跃度用户（3-14天内使用过）
-            if (daysSinceLastUse <= 14)
-            {
-                // 热修复优先推送
-                if (updateType == UpdateType.Hotfix)
-                {
-                    return daysBetweenVersions >= 1;
-                }
-
-                // 频繁用户优先推送
-                if (isFrequentUser && frequency == UsageFrequency.High)
-                {
-                    return daysBetweenVersions >= Math.Max(1, 2 / urgencyMultiplier);
-                }
-
-                switch (priority)
-                {
-                    case UpdatePriority.High:
-                        return daysBetweenVersions >= Math.Max(1, 2 / urgencyMultiplier);
-
-                    case UpdatePriority.Medium:
-                        return daysBetweenVersions >= Math.Max(2, 4 / urgencyMultiplier);
-
-                    case UpdatePriority.Low:
-                        return daysBetweenVersions >= Math.Max(4, 7 / urgencyMultiplier);
-                }
-            }
-
-            // 较不活跃用户（14-30天内使用过）
-            // 对于低频率用户，进一步延迟推送
-            var delayMultiplier = frequency == UsageFrequency.Low ? 2 : 1;
-
-            switch (priority)
-            {
-                case UpdatePriority.High:
-                    return daysBetweenVersions >= Math.Max(2, 3 * delayMultiplier / urgencyMultiplier);
-
-                case UpdatePriority.Medium:
-                    return daysBetweenVersions >= Math.Max(4, 7 * delayMultiplier / urgencyMultiplier);
-
-                case UpdatePriority.Low:
-                    return daysBetweenVersions >= Math.Max(7, 14 * delayMultiplier / urgencyMultiplier);
-
-                default:
-                    return daysBetweenVersions >= 7;
-            }
-        }
-
-        /// <summary>
-        /// 计算版本号代数差异
-        /// </summary>
-        /// <param name="localVersion">本地版本号</param>
-        /// <param name="remoteVersion">远程版本号</param>
-        /// <returns>版本号代数差异，如果无法计算则返回0</returns>
-        private static int CalculateVersionGenerationDifference(string localVersion, string remoteVersion)
-        {
-            try
-            {
-                if (string.IsNullOrEmpty(localVersion) || string.IsNullOrEmpty(remoteVersion))
-                    return 0;
-
-                // 移除可能的前缀（如 "v"）
-                var cleanLocal = localVersion.TrimStart('v', 'V');
-                var cleanRemote = remoteVersion.TrimStart('v', 'V');
-
-                // 解析版本号 (格式: X.X.X.X)
-                var localParts = cleanLocal.Split('.');
-                var remoteParts = cleanRemote.Split('.');
-
-                if (localParts.Length < 4 || remoteParts.Length < 4)
-                    return 0;
-
-                // 解析四个版本号部分
-                if (int.TryParse(localParts[0], out int localMajor) &&
-                    int.TryParse(localParts[1], out int localMinor) &&
-                    int.TryParse(localParts[2], out int localBuild) &&
-                    int.TryParse(localParts[3], out int localRevision) &&
-                    int.TryParse(remoteParts[0], out int remoteMajor) &&
-                    int.TryParse(remoteParts[1], out int remoteMinor) &&
-                    int.TryParse(remoteParts[2], out int remoteBuild) &&
-                    int.TryParse(remoteParts[3], out int remoteRevision))
-                {
-                    var localSemver = new Version(localMajor, localMinor, localBuild, localRevision);
-                    var remoteSemver = new Version(remoteMajor, remoteMinor, remoteBuild, remoteRevision);
-                    int direction = remoteSemver.CompareTo(localSemver);
-                    if (direction == 0) return 0;
-                    int sign = direction > 0 ? 1 : -1;
-
-                    int majorDiff = Math.Abs(remoteMajor - localMajor);
-                    if (majorDiff != 0) return sign * (majorDiff * 1000);
-
-                    int minorDiff = Math.Abs(remoteMinor - localMinor);
-                    if (minorDiff != 0) return sign * (minorDiff * 100);
-
-                    int buildDiff = Math.Abs(remoteBuild - localBuild);
-                    if (buildDiff != 0) return sign * (buildDiff * 10);
-
-                    return sign * Math.Abs(remoteRevision - localRevision);
-                }
-
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                LogHelper.WriteLogToFile($"DeviceIdentifier | 计算版本号代数差异失败: {ex.Message}", LogHelper.LogType.Warning);
-                return 0;
-            }
-        }
-
-        /// <summary>
-        /// 根据更新类型获取紧急程度倍数（仅用于自动更新分级）
-        /// </summary>
-        private static double GetUpdateUrgencyMultiplier(UpdateType updateType)
-        {
-            switch (updateType)
-            {
-                case UpdateType.Hotfix:
-                    return 3.0;   // 热修复最紧急，3倍速度推送
-                case UpdateType.Major:
-                    return 0.5;   // 主版本更新较慢推送
-                case UpdateType.Minor:
-                    return 1.0;   // 次版本正常推送
-                case UpdateType.Patch:
-                    return 1.5;   // 补丁更新稍快推送
-                case UpdateType.Unknown:
-                    return 1.0;   // 未知类型正常推送
-                default:
-                    return 1.0;
-            }
-        }
-
 
 
         /// <summary>

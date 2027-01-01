@@ -84,6 +84,8 @@ namespace Ink_Canvas.Properties
 
         public static string UsageFrequencyLabel => ResourceManager.GetString(nameof(UsageFrequencyLabel), _resourceCulture);
 
+        public static string DeviceInfo_ReferenceOnly => ResourceManager.GetString(nameof(DeviceInfo_ReferenceOnly), _resourceCulture);
+
         public static string VersionLabel => ResourceManager.GetString(nameof(VersionLabel), _resourceCulture);
 
         public static string DeviceInfo_Failed => ResourceManager.GetString(nameof(DeviceInfo_Failed), _resourceCulture);
